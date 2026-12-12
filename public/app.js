@@ -372,12 +372,8 @@ async function playVideo(video) {
     player.setAttribute("aria-label", video.title);
     player.src = stream.url;
 
-    const watermark = document.createElement("div");
-    watermark.className = "video-watermark" + (video.is_admin_video ? " protected-video-watermark" : "");
-    watermark.textContent = video.is_admin_video ? "MABINA NATION · ADMIN VIDEO" : "MABINA NATION";
-    watermark.setAttribute("aria-hidden", "true");
     player.addEventListener("contextmenu", event => event.preventDefault());
-    stage.append(player, watermark);
+    stage.append(player);
 
     const actions = document.createElement("div");
     actions.className = "button-row video-actions";

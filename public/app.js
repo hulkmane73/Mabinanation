@@ -1147,6 +1147,7 @@ async function uploadVideo(event) {
     await Promise.all(transfers);
     await request("/videos/" + encodeURIComponent(signed.id) + "/complete", { method: "POST", body: "{}" });
     $("#uploadForm").reset();
+    clearCoverPreview();
     $("#modelsWrap").replaceChildren();
     message.textContent = "Upload received. Its thumbnail preview is saved; the video is private and waiting for moderator review.";
     message.classList.add("visible");
@@ -1282,5 +1283,7 @@ $("#membershipButton").addEventListener("click", beginMembershipCheckout);
 $("#checkPaymentButton").addEventListener("click", checkPaymentStatus);
 $("#addModelButton").addEventListener("click", addModelRow);
 $("#uploadForm").addEventListener("submit", uploadVideo);
+$("#videoFile").addEventListener("change", handleVideoFileSelection);
+$("#coverTime").addEventListener("input", scheduleCoverFramePreview);
 $("#modelsWrap").replaceChildren();
 restoreSession();

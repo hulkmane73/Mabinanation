@@ -72,56 +72,55 @@
 
       <section id="view-wallet" class="view hidden">
         <p class="eyebrow">WALLET</p>
-        <h2>Your Mabina wallet</h2>
+        <h2>Your membership and wallet</h2>
+        <div class="membership-card">
+          <p class="eyebrow">MONTHLY MEMBERSHIP</p>
+          <h3 id="membershipPrice">UGX 10,000 / 30 days</h3>
+          <p id="membershipStatus" class="muted">Checking membership…</p>
+          <button id="membershipButton" class="primary-button compact" type="button">Checking payments…</button>
+          <p class="field-hint">Membership is renewed manually every 30 days. Mabina Nation will not automatically debit your phone.</p>
+        </div>
         <div class="wallet-card">
-          <p class="muted">Available balance</p>
+          <p class="muted">Wallet and creator earnings</p>
           <p id="walletBalance" class="balance">UGX 0</p>
-          <p class="muted">Your balance is calculated from recorded wallet transactions.</p>
+          <p class="muted">Payments and creator earnings appear here after MTN confirms them.</p>
         </div>
-        <div class="notice warning">
-          <strong>MTN MoMo top-ups are not active yet.</strong>
-          <span>No payment will be requested or accepted until MTN sandbox credentials and payment verification are configured.</span>
+        <div id="paymentNotice" class="notice warning hidden">
+          <strong>MTN MoMo checkout is not configured.</strong>
+          <span>No charge will be made until MTN credentials are added to Render. Membership is UGX 10,000 per 30 days; approved admin videos cost UGX 20,000 each; creators set their own video prices.</span>
         </div>
-        <button id="topupButton" class="primary-button disabled-button" type="button" disabled>Top up unavailable</button>
+        <div id="pendingPayment" class="panel hidden">
+          <h3>Payment awaiting confirmation</h3>
+          <p id="pendingPaymentText" class="muted"></p>
+          <button id="checkPaymentButton" class="secondary-button compact" type="button">Check payment status</button>
+        </div>
+        <p id="walletMessage" class="message" role="status" aria-live="polite"></p>
       </section>
 
       <section id="view-upload" class="view hidden">
         <p class="eyebrow">UPLOAD</p>
         <h2>Share your story</h2>
         <div id="uploadGate" class="panel"></div>
-        <div id="ageFormWrap" class="panel hidden">
-          <h3>Age review</h3>
-          <p class="muted">Enter a reference issued by an age-verification service. A site moderator must review it before your account is marked verified. Do not enter or upload your ID number or ID image here.</p>
-          <form id="ageForm">
-            <label for="ageReference">Verification reference</label>
-            <input id="ageReference" type="text" minlength="6" maxlength="250" required>
-            <button class="primary-button compact" type="submit">Send for review</button>
-          </form>
-        </div>
-        <div id="creatorFormWrap" class="panel hidden">
-          <h3>Creator access</h3>
-          <p class="muted">Apply to upload videos. A moderator reviews creator requests.</p>
-          <button id="creatorApplyButton" class="primary-button compact" type="button">Apply as a creator</button>
-        </div>
-
-        <form id="uploadForm" class="panel hidden">
+        <form id="uploadForm" class="panel">
           <h3>New video</h3>
-          <p class="muted">Videos stay private until a moderator reviews and approves them. Sexual or nude content is not accepted.</p>
+          <p class="muted">Signed-in members can submit videos. Submissions stay private until a moderator approves them. No nudity or sexual content. Anyone shown must be an adult and have signed a release.</p>
           <label for="videoTitle">Video title</label>
           <input id="videoTitle" type="text" maxlength="200" required>
-          <label for="videoPrice">Price (UGX)</label>
+          <label for="videoPrice">Your video price (UGX)</label>
           <input id="videoPrice" type="number" min="0" max="100000000" step="1" value="0" required>
+          <p id="videoPriceNote" class="field-hint">Creators choose the price for each video. Free videos are allowed.</p>
           <label for="videoFile">Video file (MP4, WebM or MOV; maximum 200 MB)</label>
           <input id="videoFile" type="file" accept="video/mp4,video/webm,video/quicktime" required>
-          <div class="model-heading"><h3>Every person shown</h3><button id="addModelButton" class="text-button" type="button">Add person</button></div>
+          <div class="model-heading"><h3>People shown (optional)</h3><button id="addModelButton" class="text-button" type="button">Add person</button></div>
+          <p class="field-hint">If people appear, add each person and attach their signed release. A moderator checks the submitted references before approval.</p>
           <div id="modelsWrap"></div>
-          <label class="check-row"><input id="contentRules" type="checkbox" required><span>I confirm everyone shown is an adult, has consented, and this video follows the site rules.</span></label>
+          <label class="check-row"><input id="contentRules" type="checkbox" required><span>I confirm this video follows the site rules, and every person shown is an adult who consented.</span></label>
           <button id="uploadButton" class="primary-button" type="submit">Upload for review</button>
           <p id="uploadMessage" class="message" role="status" aria-live="polite"></p>
         </form>
       </section>
 
-      <section id="view-admin" class="view hidden">
+      <section id="view-admin"      <section id="view-admin" class="view hidden">
         <div class="section-heading"><div><p class="eyebrow">MODERATION</p><h2>Review submissions</h2></div><button id="refreshAdmin" class="text-button" type="button">Refresh</button></div>
         <p class="muted">Check verification references and private consent releases before approving content.</p>
         <div class="moderation-grid">

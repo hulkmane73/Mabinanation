@@ -317,9 +317,9 @@ async function downloadWatermarkedVideo(player, videoTitle, label, button, messa
       await new Promise(resolve => player.addEventListener("seeked", resolve, { once: true }));
     }
     player.muted = false;
-    await player.play();
     drawFrame();
     recorder.start(1000);
+    await player.play();
     button.textContent = "Creating watermarked video…";
     await finished;
     const blob = new Blob(chunks, { type: mimeType });

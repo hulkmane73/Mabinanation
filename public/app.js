@@ -47,6 +47,7 @@ function friendlyError(error) {
   if (code === "storage_not_configured") return "Private video storage is not available yet. Please try again later.";
   if (code === "model_verification_incomplete") return "Verify each person shown as an adult before approving this video.";
   if (code === "payments_not_configured") return "MTN MoMo checkout is not configured yet. No payment was taken.";
+  if (code === "trial_active") return "Your 20-day free trial is still active. No membership payment is needed yet.";
   if (code === "payment_provider_unavailable") return "MTN checkout could not start. Please try again later.";
   if (code === "cannot_buy_own_video") return "You can preview your own approved video from its Watch button.";
   if (code === "purchase_required") return "Buy this video before watching it.";
@@ -79,7 +80,7 @@ function setMode(nextMode) {
   $("#registerTab").setAttribute("aria-selected", String(registering));
   $("#authHeading").textContent = registering ? "Create your account" : "Welcome back";
   $("#authHint").textContent = registering
-    ? "Create your sign-in, then activate the UGX 10,000 membership every 30 days to upload and watch."
+    ? "Create your free account. Uploading and watching are free for the first 20 days."
     : "Log in to continue to Mabina Nation.";
   $("#passwordHint").textContent = registering
     ? "Use at least 10 characters. Keep it private."
@@ -99,9 +100,10 @@ function updateAccountStatus() {
   if (!profile) return;
   const label = profile.role === "admin"
     ? "Site admin"
-    : (profile.membership_active ? "Membership active" : "Membership inactive");
-  const expiry = profile.membership_expires_at
-    ? " · renew by " + new Intl.DateTimeFormat("en-UG", { dateStyle: "medium" }).format(new Date(profile.membership_expires_at))
+    : (profile.trial_active ? "20-day free trial" : (profile.membership_active ? "Membership active" : "Membership inactive"));
+  const accessUntil = profile.trial_active ? profile.trial_expires_at : profile.membership_expires_at;
+  const expiry = accessUntil
+    ? " · access through " + new Intl.DateTimeFormat("en-UG", { dateStyle: "medium" }).format(new Date(accessUntil))
     : "";
   status.textContent = label + expiry + " · " + profile.email;
 }
@@ -207,7 +209,8 @@ async function loadVideos() {
       const actions = document.createElement("div");
       actions.className = "button-row";
       let label;
-      if (!membershipIsActive()) label = "Membership required";
+      if (profile.trial_active && !video.purchased) label = "Watch free during trial";
+      else if (!membershipIsActive()) label = "Membership required";
       else if (video.purchased) label = "Watch";
       else if (Number(video.price_ugx) === 0) label = "Get access";
       else label = membership && membership.payments_enabled ? "Buy video" : "Checkout unavailable";
@@ -255,10 +258,11 @@ async function playVideo(video) {
 }
 async function openVideo(video) {
   if (!membershipIsActive()) {
-    setAppMessage("Activate the UGX 10,000 monthly membership before watching videos.", "warning");
+    setAppMessage("Your free trial has ended. Activate the UGX 10,000 monthly membership to watch videos.", "warning");
     switchView("wallet");
     return;
   }
+  if (profile.trial_active) return playVideo(video);
   if (video.purchased) return playVideo(video);
   const price = Number(video.price_ugx);
   if (price > 0) {
@@ -315,18 +319,28 @@ async function loadWallet() {
     membership = member;
     profile.membership_active = member.active;
     profile.membership_expires_at = member.expires_at;
+    profile.trial_active = member.trial_active;
+    profile.trial_expires_at = member.trial_expires_at;
     $("#walletBalance").textContent = formatUgx(wallet.balance_ugx);
-    $("#membershipPrice").textContent = formatUgx(member.monthly_price_ugx) + " / 30 days";
-    $("#membershipStatus").textContent = member.active
-      ? (profile.role === "admin" ? "Site admin membership is included." : "Your membership is active.")
-      : "Membership inactive. Activate it to upload or watch videos.";
+    $("#membershipPrice").textContent = formatUgx(member.monthly_price_ugx) + " / 30 days after trial";
+    $("#membershipStatus").textContent = member.trial_active
+      ? "Free trial active until " + new Intl.DateTimeFormat("en-UG", { dateStyle: "medium" }).format(new Date(member.trial_expires_at)) + ". Upload and watch approved videos at no charge."
+      : (profile.role === "admin"
+        ? "Site admin membership is included."
+        : (member.paid_active
+          ? "Paid membership is active through " + new Intl.DateTimeFormat("en-UG", { dateStyle: "medium" }).format(new Date(member.expires_at)) + "."
+          : "Free trial ended. Activate membership to upload and watch."));
     const notice = $("#paymentNotice");
     notice.classList.toggle("hidden", Boolean(member.payments_enabled));
     const button = $("#membershipButton");
-    button.disabled = profile.role !== "admin" && !member.payments_enabled;
+    button.disabled = profile.role === "admin" || member.trial_active || !member.payments_enabled;
     button.textContent = profile.role === "admin"
       ? "Membership included for site admin"
-      : (member.payments_enabled ? (member.active ? "Renew membership · " + formatUgx(member.monthly_price_ugx) : "Activate membership · " + formatUgx(member.monthly_price_ugx)) : "Checkout unavailable");
+      : (member.trial_active
+        ? "Free trial active"
+        : (member.payments_enabled
+          ? (member.paid_active ? "Renew membership · " + formatUgx(member.monthly_price_ugx) : "Activate membership · " + formatUgx(member.monthly_price_ugx))
+          : "Checkout unavailable"));
     updateAccountStatus();
     renderUploadGate();
     renderPendingPayment();
@@ -354,6 +368,10 @@ function renderPendingPayment() {
 }
 async function beginMembershipCheckout() {
   if (profile.role === "admin") return;
+  if (membership && membership.trial_active) {
+    setWalletMessage("Your 20-day free trial is active. No payment is needed yet.");
+    return;
+  }
   if (!membership || !membership.payments_enabled) {
     setWalletMessage("MTN MoMo is not configured. No payment was taken.", "warning");
     return;
@@ -447,9 +465,11 @@ function renderUploadGate() {
   if (active) {
     p.textContent = profile.role === "admin"
       ? "Site admin access is active. Admin videos are priced at UGX 20,000 each. Uploads stay private until approved."
-      : "Your membership is active. Submit a video for review; set your own price or make it free.";
+      : (profile.trial_active
+        ? "Your 20-day free trial is active. Upload videos and watch all approved videos at no charge until the trial ends."
+        : "Your paid membership is active. Submit a video for review; set your own price or make it free.");
   } else {
-    p.textContent = "All members need an active UGX 10,000 membership every 30 days to upload and watch. The upload form is ready below; activate membership from Membership & wallet.";
+    p.textContent = "Your 20-day free trial has ended. The upload form is ready below; activate the UGX 10,000 membership from Membership & wallet to continue.";
     const actions = document.createElement("div");
     actions.className = "button-row";
     actions.appendChild(makeButton("Open Membership & wallet", "primary-button compact", () => switchView("wallet")));

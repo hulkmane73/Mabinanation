@@ -236,6 +236,123 @@ async function loadVideos() {
     emptyState(list, friendlyError(error));
   }
 }
+function browserRecordingType() {
+  if (!window.MediaRecorder || typeof MediaRecorder.isTypeSupported !== "function") return "";
+  return ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm", "video/mp4"]
+    .find(type => MediaRecorder.isTypeSupported(type)) || "";
+}
+
+async function downloadWatermarkedVideo(player, videoTitle, label, button, message) {
+  const videoCapture = player.captureStream || player.mozCaptureStream;
+  if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream || !videoCapture) {
+    throw new Error("watermarked_download_unavailable");
+  }
+  if (player.readyState < HTMLMediaElement.HAVE_METADATA) {
+    await new Promise((resolve, reject) => {
+      player.addEventListener("loadedmetadata", resolve, { once: true });
+      player.addEventListener("error", () => reject(new Error("watermarked_download_unavailable")), { once: true });
+    });
+  }
+  const mimeType = browserRecordingType();
+  if (!mimeType) throw new Error("watermarked_download_unavailable");
+
+  const maxEdge = 1920;
+  const scale = Math.min(1, maxEdge / Math.max(player.videoWidth, player.videoHeight));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(2, Math.floor(player.videoWidth * scale / 2) * 2);
+  canvas.height = Math.max(2, Math.floor(player.videoHeight * scale / 2) * 2);
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("watermarked_download_unavailable");
+
+  const playbackStream = videoCapture.call(player);
+  const outputStream = canvas.captureStream(30);
+  const audioTracks = playbackStream.getAudioTracks().map(track => track.clone());
+  audioTracks.forEach(track => outputStream.addTrack(track));
+
+  const chunks = [];
+  const recorder = new MediaRecorder(outputStream, { mimeType, videoBitsPerSecond: 5_000_000, audioBitsPerSecond: 128_000 });
+  const originalTime = player.currentTime;
+  const wasPaused = player.paused;
+  const wasMuted = player.muted;
+  let animationFrame = 0;
+  let stoppedByVideo = false;
+  const finished = new Promise((resolve, reject) => {
+    recorder.ondataavailable = event => { if (event.data && event.data.size) chunks.push(event.data); };
+    recorder.onerror = () => reject(new Error("watermarked_download_failed"));
+    recorder.onstop = resolve;
+  });
+
+  const drawFrame = () => {
+    context.drawImage(player, 0, 0, canvas.width, canvas.height);
+    const text = label;
+    const fontSize = Math.max(18, Math.floor(canvas.width / 28));
+    context.font = "700 " + fontSize + "px system-ui, sans-serif";
+    context.textAlign = "right";
+    const padding = Math.max(12, Math.floor(fontSize * 0.7));
+    const boxWidth = context.measureText(text).width + padding * 2;
+    const boxHeight = fontSize + padding;
+    const x = canvas.width - padding;
+    const y = canvas.height - padding;
+    context.fillStyle = "rgba(15, 18, 16, 0.68)";
+    context.fillRect(x - boxWidth, y - boxHeight, boxWidth, boxHeight);
+    context.fillStyle = "rgba(255, 255, 255, 0.92)";
+    context.fillText(text, x - padding, y - Math.floor(padding * 0.55));
+    animationFrame = requestAnimationFrame(drawFrame);
+  };
+
+  const onVideoEnded = () => {
+    stoppedByVideo = true;
+    if (recorder.state === "recording") recorder.stop();
+  };
+  player.addEventListener("ended", onVideoEnded, { once: true });
+  button.disabled = true;
+  button.textContent = "Preparing watermarked download…";
+  message.textContent = "The video is being rendered in real time. Keep this page open until the download starts.";
+  message.classList.add("visible");
+
+  try {
+    player.pause();
+    if (player.currentTime > 0 || player.ended) {
+      player.currentTime = 0;
+      await new Promise(resolve => player.addEventListener("seeked", resolve, { once: true }));
+    }
+    player.muted = false;
+    await player.play();
+    drawFrame();
+    recorder.start(1000);
+    button.textContent = "Creating watermarked video…";
+    await finished;
+    const blob = new Blob(chunks, { type: mimeType });
+    if (!blob.size) throw new Error("watermarked_download_failed");
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    const baseName = videoTitle.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "mabina-video";
+    anchor.href = url;
+    anchor.download = baseName + "-mabina-watermark." + (mimeType.includes("mp4") ? "mp4" : "webm");
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    message.textContent = "Watermarked download is ready.";
+  } finally {
+    player.removeEventListener("ended", onVideoEnded);
+    if (animationFrame) cancelAnimationFrame(animationFrame);
+    if (recorder.state !== "inactive") recorder.stop();
+    outputStream.getTracks().forEach(track => track.stop());
+    playbackStream.getTracks().forEach(track => track.stop());
+    player.pause();
+    player.muted = wasMuted;
+    try {
+      if (Number.isFinite(originalTime) && originalTime < player.duration) {
+        player.currentTime = originalTime;
+      }
+    } catch {}
+    if (!wasPaused && !stoppedByVideo) player.play().catch(() => {});
+    button.disabled = false;
+    button.textContent = "Download with Mabina watermark";
+  }
+}
+
 async function playVideo(video) {
   try {
     const stream = await request("/videos/" + encodeURIComponent(video.id) + "/stream");
@@ -243,12 +360,61 @@ async function playVideo(video) {
     area.replaceChildren();
     const title = document.createElement("h3");
     title.textContent = video.title;
+    const stage = document.createElement("div");
+    stage.className = "video-stage";
     const player = document.createElement("video");
     player.controls = true;
+    player.controlsList = "nodownload noremoteplayback nofullscreen";
+    player.disablePictureInPicture = true;
+    player.crossOrigin = "anonymous";
+    player.playsInline = true;
     player.preload = "metadata";
-    player.src = stream.url;
     player.setAttribute("aria-label", video.title);
-    area.append(title, player);
+    player.src = stream.url;
+
+    const watermark = document.createElement("div");
+    watermark.className = "video-watermark" + (video.is_admin_video ? " protected-video-watermark" : "");
+    watermark.textContent = video.is_admin_video ? "MABINA NATION · ADMIN VIDEO" : "MABINA NATION";
+    watermark.setAttribute("aria-hidden", "true");
+    if (video.is_admin_video) {
+      player.addEventListener("contextmenu", event => event.preventDefault());
+    }
+    stage.append(player, watermark);
+
+    const actions = document.createElement("div");
+    actions.className = "button-row video-actions";
+    const fullscreen = makeButton("Full screen", "secondary-button compact", async () => {
+      try {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else if (stage.requestFullscreen) await stage.requestFullscreen();
+      } catch { setAppMessage("Full screen is not available in this browser.", "warning"); }
+    });
+    const download = makeButton("Download with Mabina watermark", "secondary-button compact", async () => {
+      const message = $("#videoDownloadMessage");
+      message.textContent = "";
+      message.classList.remove("visible");
+      try {
+        await downloadWatermarkedVideo(
+          player,
+          video.title,
+          video.is_admin_video ? "MABINA NATION · ADMIN VIDEO" : "MABINA NATION",
+          download,
+          message
+        );
+      } catch (error) {
+        message.textContent = error.message === "watermarked_download_unavailable"
+          ? "Watermarked downloads are not supported by this browser. Try a current desktop browser."
+          : "The watermarked download could not be created. Try again while the video is available.";
+        message.classList.add("visible");
+      }
+    });
+    actions.append(fullscreen, download);
+    const downloadMessage = document.createElement("p");
+    downloadMessage.id = "videoDownloadMessage";
+    downloadMessage.className = "message";
+    downloadMessage.setAttribute("role", "status");
+    downloadMessage.setAttribute("aria-live", "polite");
+    area.append(title, stage, actions, downloadMessage);
     area.classList.remove("hidden");
     area.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (error) {

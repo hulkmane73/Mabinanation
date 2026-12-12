@@ -9,16 +9,18 @@ CREATE TABLE IF NOT EXISTS users (
   creator_status TEXT NOT NULL DEFAULT 'none' CHECK (creator_status IN ('none','pending','verified','rejected')),
   banned BOOLEAN NOT NULL DEFAULT FALSE,
   age_verification_ref TEXT,
+  membership_expires_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 ALTER TABLE users ADD COLUMN IF NOT EXISTS age_verification_ref TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS membership_expires_at TIMESTAMPTZ;
 
 CREATE TABLE IF NOT EXISTS ledger (
   id BIGSERIAL PRIMARY KEY,
   user_id UUID NOT NULL REFERENCES users(id),
   amount_ugx BIGINT NOT NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('topup','video_purchase','game_session','creator_payout','refund','chargeback')),
+  kind TEXT NOT NULL CHECK (kind IN ('topup','video_purchase','game_session','creator_payout','refund','chargeback','membership_fee')),
   ref TEXT,
   idempotency_key TEXT UNIQUE NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -80,8 +82,29 @@ CREATE TABLE IF NOT EXISTS payments (
   user_id UUID NOT NULL REFERENCES users(id),
   amount_ugx BIGINT NOT NULL,
   status TEXT NOT NULL DEFAULT 'PENDING',
+  payment_kind TEXT NOT NULL DEFAULT 'topup' CHECK (payment_kind IN ('topup','membership','video_purchase')),
+  video_id UUID REFERENCES videos(id),
+  provider_reference TEXT UNIQUE,
+  completed_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS payment_kind TEXT NOT NULL DEFAULT 'topup';
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS video_id UUID REFERENCES videos(id);
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS provider_reference TEXT;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ;
+ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_payment_kind_check;
+ALTER TABLE payments ADD CONSTRAINT payments_payment_kind_check
+  CHECK (payment_kind IN ('topup','membership','video_purchase'));
+CREATE UNIQUE INDEX IF NOT EXISTS payments_provider_reference_idx ON payments(provider_reference);
+CREATE UNIQUE INDEX IF NOT EXISTS payments_pending_membership_idx
+  ON payments(user_id) WHERE status='PENDING' AND payment_kind='membership';
+CREATE UNIQUE INDEX IF NOT EXISTS payments_pending_video_purchase_idx
+  ON payments(user_id,video_id) WHERE status='PENDING' AND payment_kind='video_purchase';
+
+ALTER TABLE ledger DROP CONSTRAINT IF EXISTS ledger_kind_check;
+ALTER TABLE ledger ADD CONSTRAINT ledger_kind_check
+  CHECK (kind IN ('topup','video_purchase','game_session','creator_payout','refund','chargeback','membership_fee'));
 
 CREATE INDEX IF NOT EXISTS ledger_user_id_idx ON ledger (user_id);
 CREATE INDEX IF NOT EXISTS videos_status_idx ON videos (status);

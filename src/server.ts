@@ -754,7 +754,8 @@ app.post("/mod/users/:id/ban", { preHandler: [requireUser, requireRole("admin")]
 app.setErrorHandler((error, req, reply) => {
   req.log.error({ err: error }, "Request failed");
   if (!reply.sent) {
-    const status = error.statusCode && error.statusCode < 500 ? error.statusCode : 500;
+    const statusCode = (error as { statusCode?: number }).statusCode;
+    const status = statusCode && statusCode < 500 ? statusCode : 500;
     reply.code(status).send({ error: status === 500 ? "internal_error" : "bad_request" });
   }
 });

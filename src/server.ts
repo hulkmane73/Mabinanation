@@ -256,7 +256,8 @@ const uploadSchema = z.object({
   models: z.array(z.object({
     name: z.string().trim().min(2).max(150),
     idVerificationRef: z.string().trim().min(3).max(250),
-    consentDocKey: z.string().trim().min(3).max(500)
+    releaseFileType: z.enum(["application/pdf", "image/jpeg", "image/png"]),
+    releaseFileSize: z.number().int().positive().max(10 * 1024 * 1024)
   }).strict()).min(1).max(20)
 }).strict();
 
@@ -282,6 +283,29 @@ app.post("/videos", { preHandler: requireUser }, async (req, reply) => {
     }),
     { expiresIn: 900 }
   );
+  const releaseUploads = await Promise.all(parsed.data.models.map(async (model, modelIndex) => {
+    const releaseKey = "releases/" + randomUUID();
+    const releaseUrl = await getSignedUrl(
+      s3,
+      new PutObjectCommand({
+        Bucket: bucket,
+        Key: releaseKey,
+        ContentType: model.releaseFileType,
+        ContentLength: model.releaseFileSize,
+        Metadata: { owner_id: user.id }
+      }),
+      { expiresIn: 900 }
+    );
+    return {
+      modelIndex,
+      key: releaseKey,
+      uploadUrl: releaseUrl,
+      uploadHeaders: {
+        "Content-Type": model.releaseFileType,
+        "x-amz-meta-owner_id": user.id
+      }
+    };
+  }));
 
   const client = await db.connect();
   let videoId = "";
@@ -304,10 +328,10 @@ app.post("/videos", { preHandler: requireUser }, async (req, reply) => {
       [user.id, parsed.data.title, parsed.data.priceUgx, key]
     );
     videoId = String(result.rows[0].id);
-    for (const model of parsed.data.models) {
+    for (const [index, model] of parsed.data.models.entries()) {
       await client.query(
         "INSERT INTO model_releases(video_id,model_name,id_verification_ref,consent_doc_key) VALUES($1,$2,$3,$4)",
-        [videoId, model.name, model.idVerificationRef, model.consentDocKey]
+        [videoId, model.name, model.idVerificationRef, releaseUploads[index].key]
       );
     }
     await client.query("COMMIT");
@@ -322,7 +346,11 @@ app.post("/videos", { preHandler: requireUser }, async (req, reply) => {
   return reply.code(201).send({
     id: videoId,
     uploadUrl,
-    uploadHeaders: { "Content-Type": parsed.data.fileType },
+    uploadHeaders: {
+      "Content-Type": parsed.data.fileType,
+      "x-amz-meta-owner_id": user.id
+    },
+    releaseUploads,
     expiresInSeconds: 900
   });
 });
@@ -353,6 +381,30 @@ app.post("/videos/:id/complete", { preHandler: requireUser }, async (req, reply)
     }
   } catch {
     return reply.code(409).send({ error: "upload_not_found" });
+  }
+
+  const releases = await db.query(
+    "SELECT consent_doc_key FROM model_releases WHERE video_id=$1",
+    [id.data]
+  );
+  if (!releases.rows.length) return reply.code(400).send({ error: "release_document_missing" });
+  for (const release of releases.rows as Array<{ consent_doc_key: string }>) {
+    try {
+      const document = await s3.send(new HeadObjectCommand({
+        Bucket: bucket,
+        Key: release.consent_doc_key
+      }));
+      if (
+        !document.ContentLength ||
+        document.ContentLength > 10 * 1024 * 1024 ||
+        !["application/pdf", "image/jpeg", "image/png"].includes(document.ContentType ?? "") ||
+        document.Metadata?.owner_id !== user.id
+      ) {
+        return reply.code(400).send({ error: "invalid_release_document" });
+      }
+    } catch {
+      return reply.code(409).send({ error: "release_document_missing" });
+    }
   }
 
   await db.query(
@@ -599,6 +651,26 @@ app.post("/mod/users/:id/creator-decision", { preHandler: moderators }, async (r
     note: parsed.data.note ?? ""
   });
   return reply.send({ ok: true });
+});
+
+app.get("/mod/models/:id/release", { preHandler: moderators }, async (req, reply) => {
+  const id = z.string().uuid().safeParse((req.params as { id?: string }).id);
+  if (!id.success) return reply.code(404).send({ error: "not_found" });
+  if (!storageReady || !s3) return reply.code(503).send({ error: "storage_not_configured" });
+
+  const result = await db.query(
+    "SELECT consent_doc_key FROM model_releases WHERE id=$1",
+    [id.data]
+  );
+  const row = result.rows[0] as { consent_doc_key: string } | undefined;
+  if (!row) return reply.code(404).send({ error: "not_found" });
+  const url = await getSignedUrl(
+    s3,
+    new GetObjectCommand({ Bucket: bucket, Key: row.consent_doc_key }),
+    { expiresIn: 300 }
+  );
+  reply.header("Cache-Control", "no-store");
+  return reply.send({ url, expiresInSeconds: 300 });
 });
 
 app.post("/mod/models/:id/decision", { preHandler: moderators }, async (req, reply) => {

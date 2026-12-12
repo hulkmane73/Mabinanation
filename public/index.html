@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#faf7f2">
+  <meta name="description" content="Mabina Nation — celebrating Uganda through fashion, culture and tourism.">
+  <title>Mabina Nation</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main class="wrap">
+    <header class="site-header">
+      <a class="brand" href="/" aria-label="Mabina Nation home">Mabina Nation</a>
+      <span class="location">UGANDA · CULTURE · STYLE</span>
+    </header>
+
+    <section class="hero">
+      <p class="eyebrow">A home for Ugandan creativity</p>
+      <h1>Stories, style<br>and culture.</h1>
+      <p class="intro">Discover the people and places shaping Uganda’s creative scene.</p>
+    </section>
+
+    <section id="authPanel" class="auth-card" aria-labelledby="authHeading">
+      <div class="auth-tabs" role="tablist" aria-label="Account access">
+        <button id="loginTab" class="auth-tab active" type="button" role="tab" aria-selected="true">Log in</button>
+        <button id="registerTab" class="auth-tab" type="button" role="tab" aria-selected="false">Create account</button>
+      </div>
+      <div class="card-body">
+        <h2 id="authHeading">Welcome back</h2>
+        <p id="authHint" class="muted">Log in to continue to Mabina Nation.</p>
+        <form id="authForm">
+          <label for="email">Email address</label>
+          <input id="email" name="email" type="email" autocomplete="email" maxlength="254" required>
+          <label for="password">Password</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" minlength="10" maxlength="128" required>
+          <p id="passwordHint" class="field-hint">Use at least 10 characters.</p>
+          <button id="submitButton" class="primary-button" type="submit">Log in</button>
+        </form>
+        <p id="message" class="message" role="status" aria-live="polite"></p>
+      </div>
+    </section>
+
+    <section id="accountPanel" class="account-card hidden" aria-live="polite">
+      <p class="eyebrow">YOUR ACCOUNT</p>
+      <h2 id="welcomeHeading">You’re signed in.</h2>
+      <p id="accountEmail" class="muted"></p>
+      <p class="account-copy">Your Mabina Nation account is ready. More services will appear here as payments and media hosting are connected.</p>
+      <button id="logoutButton" class="secondary-button" type="button">Log out</button>
+    </section>
+
+    <footer class="site-footer">
+      <span>© <span id="year"></span> Mabina Nation</span>
+      <span>Celebrating Uganda.</span>
+    </footer>
+  </main>
+</body>
+</html>

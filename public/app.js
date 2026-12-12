@@ -15,6 +15,7 @@ let profile = null;
 let membership = null;
 let activeView = "watch";
 let videoCatalog = [];
+let videoPreviewObserver = null;
 let pendingPayment = null;
 
 $("#year").textContent = String(new Date().getFullYear());
@@ -189,17 +190,143 @@ function emptyState(container, text) {
 function membershipIsActive() {
   return Boolean(profile && (profile.role === "admin" || profile.membership_active));
 }
+async function createVideoThumbnail(source) {
+  const isBlob = source instanceof Blob;
+  const sourceUrl = isBlob ? URL.createObjectURL(source) : source;
+  const video = document.createElement("video");
+  video.crossOrigin = isBlob ? "" : "anonymous";
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = "auto";
+  try {
+    await new Promise((resolve, reject) => {
+      video.addEventListener("loadedmetadata", resolve, { once: true });
+      video.addEventListener("error", () => reject(new Error("thumbnail_generation_failed")), { once: true });
+      video.src = sourceUrl;
+      video.load();
+    });
+    if (!video.videoWidth || !video.videoHeight) throw new Error("thumbnail_generation_failed");
+
+    if (Number.isFinite(video.duration) && video.duration > 0.5) {
+      const seekTime = Math.min(video.duration - 0.1, Math.min(1.5, video.duration * 0.15));
+      if (seekTime > 0.05) {
+        await new Promise((resolve, reject) => {
+          video.addEventListener("seeked", resolve, { once: true });
+          video.addEventListener("error", () => reject(new Error("thumbnail_generation_failed")), { once: true });
+          video.currentTime = seekTime;
+        });
+      }
+    }
+    if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+      await new Promise((resolve, reject) => {
+        video.addEventListener("loadeddata", resolve, { once: true });
+        video.addEventListener("error", () => reject(new Error("thumbnail_generation_failed")), { once: true });
+      });
+    }
+
+    const scale = Math.min(1, 640 / Math.max(video.videoWidth, video.videoHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(2, Math.floor(video.videoWidth * scale / 2) * 2);
+    canvas.height = Math.max(2, Math.floor(video.videoHeight * scale / 2) * 2);
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("thumbnail_generation_failed");
+    context.fillStyle = "#111";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const thumbnail = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.78));
+    if (!thumbnail || !thumbnail.size || thumbnail.size > 1024 * 1024) {
+      throw new Error("thumbnail_generation_failed");
+    }
+    return thumbnail;
+  } catch {
+    throw new Error("thumbnail_generation_failed");
+  } finally {
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+    if (isBlob) URL.revokeObjectURL(sourceUrl);
+  }
+}
+
+function showVideoPreviewPlaceholder(preview) {
+  const placeholder = document.createElement("div");
+  placeholder.className = "video-thumbnail-placeholder";
+  placeholder.setAttribute("aria-hidden", "true");
+  const icon = document.createElement("span");
+  icon.textContent = "▶";
+  placeholder.appendChild(icon);
+  preview.replaceChildren(placeholder);
+}
+
+async function loadLegacyVideoThumbnail(video, preview) {
+  try {
+    const stream = await request("/videos/" + encodeURIComponent(video.id) + "/stream");
+    const blob = await createVideoThumbnail(stream.url);
+    if (!preview.isConnected) return;
+    const objectUrl = URL.createObjectURL(blob);
+    const image = document.createElement("img");
+    image.className = "video-thumbnail-image";
+    image.alt = "Thumbnail preview of " + video.title;
+    image.loading = "lazy";
+    image.decoding = "async";
+    image.src = objectUrl;
+    preview.dataset.objectUrl = objectUrl;
+    preview.replaceChildren(image);
+  } catch {
+    // Older videos may not have a stored thumbnail or stream access for this viewer.
+  }
+}
+
 async function loadVideos() {
   const list = $("#videoList");
   if (!profile) return;
+  if (videoPreviewObserver) {
+    videoPreviewObserver.disconnect();
+    videoPreviewObserver = null;
+  }
+  list.querySelectorAll(".video-thumbnail-preview[data-object-url]").forEach(preview => {
+    URL.revokeObjectURL(preview.dataset.objectUrl);
+  });
   emptyState(list, "Loading stories…");
   try {
     videoCatalog = await request("/videos");
     if (!videoCatalog.length) return emptyState(list, "No approved videos yet. Sign in later to see new uploads after review.");
     list.replaceChildren();
+    if ("IntersectionObserver" in window) {
+      videoPreviewObserver = new IntersectionObserver(entries => {
+        entries.forEach(entry => {
+          if (!entry.isIntersecting) return;
+          videoPreviewObserver.unobserve(entry.target);
+          const video = videoCatalog.find(item => item.id === entry.target.dataset.videoId);
+          if (video) loadLegacyVideoThumbnail(video, entry.target);
+        });
+      }, { rootMargin: "180px" });
+    }
     videoCatalog.forEach(video => {
       const card = document.createElement("article");
       card.className = "video-card";
+      const preview = document.createElement("div");
+      preview.className = "video-thumbnail-preview";
+      if (video.thumbnail_url) {
+        const image = document.createElement("img");
+        image.className = "video-thumbnail-image";
+        image.alt = "Thumbnail preview of " + video.title;
+        image.loading = "lazy";
+        image.decoding = "async";
+        image.src = video.thumbnail_url;
+        image.addEventListener("error", () => showVideoPreviewPlaceholder(preview), { once: true });
+        preview.appendChild(image);
+      } else {
+        showVideoPreviewPlaceholder(preview);
+        if (profile.trial_active || video.purchased) {
+          preview.dataset.videoId = video.id;
+          if (videoPreviewObserver) videoPreviewObserver.observe(preview);
+          else loadLegacyVideoThumbnail(video, preview);
+        }
+      }
+
+      const content = document.createElement("div");
+      content.className = "video-card-content";
       const heading = document.createElement("h3");
       heading.textContent = video.title;
       const details = document.createElement("p");
@@ -229,13 +356,15 @@ async function loadVideos() {
         } catch (error) { setAppMessage(friendlyError(error), "warning"); }
       });
       actions.appendChild(report);
-      card.append(heading, details, actions);
+      content.append(heading, details, actions);
+      card.append(preview, content);
       list.appendChild(card);
     });
   } catch (error) {
     emptyState(list, friendlyError(error));
   }
 }
+
 function browserMp4RecordingType() {
   if (!window.MediaRecorder || typeof MediaRecorder.isTypeSupported !== "function") return "";
   return ["video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/mp4"]
@@ -759,34 +888,43 @@ async function uploadVideo(event) {
     }
     models.push({ name, idVerificationRef, releaseFileType: releaseFile.type, releaseFileSize: releaseFile.size, file: releaseFile });
   }
-  const payload = {
-    title: $("#videoTitle").value.trim(),
-    priceUgx: Number($("#videoPrice").value),
-    acceptsContentRules: $("#contentRules").checked,
-    fileType: videoFile.type,
-    fileSize: videoFile.size,
-    models: models.map(({ name, idVerificationRef, releaseFileType, releaseFileSize }) => ({ name, idVerificationRef, releaseFileType, releaseFileSize }))
-  };
+
   button.disabled = true;
-  button.textContent = "Preparing private uploads…";
   try {
+    button.textContent = "Creating video thumbnail…";
+    const thumbnail = await createVideoThumbnail(videoFile);
+    const payload = {
+      title: $("#videoTitle").value.trim(),
+      priceUgx: Number($("#videoPrice").value),
+      acceptsContentRules: $("#contentRules").checked,
+      fileType: videoFile.type,
+      fileSize: videoFile.size,
+      thumbnailSize: thumbnail.size,
+      models: models.map(({ name, idVerificationRef, releaseFileType, releaseFileSize }) => ({ name, idVerificationRef, releaseFileType, releaseFileSize }))
+    };
+    button.textContent = "Preparing private uploads…";
     const signed = await request("/videos", { method: "POST", body: JSON.stringify(payload) });
-    const transfers = [putFile(signed.uploadUrl, videoFile, signed.uploadHeaders)];
+    const transfers = [
+      putFile(signed.uploadUrl, videoFile, signed.uploadHeaders),
+      putFile(signed.thumbnailUploadUrl, thumbnail, signed.thumbnailUploadHeaders)
+    ];
     signed.releaseUploads.forEach(item => {
       transfers.push(putFile(item.uploadUrl, models[item.modelIndex].file, item.uploadHeaders));
     });
-    button.textContent = "Uploading…";
+    button.textContent = "Uploading video and preview…";
     await Promise.all(transfers);
     await request("/videos/" + encodeURIComponent(signed.id) + "/complete", { method: "POST", body: "{}" });
     $("#uploadForm").reset();
     $("#modelsWrap").replaceChildren();
-    message.textContent = "Upload received. It is private and waiting for moderator review.";
+    message.textContent = "Upload received. Its thumbnail preview is saved; the video is private and waiting for moderator review.";
     message.classList.add("visible");
     setAppMessage("Video submitted for moderator review.", "success");
   } catch (error) {
-    message.textContent = error.message === "file_upload_failed"
-      ? "The private file upload did not finish. Please start the upload again."
-      : friendlyError(error);
+    message.textContent = error.message === "thumbnail_generation_failed"
+      ? "A thumbnail could not be created from this video. Try an MP4 or WebM that plays in your browser."
+      : error.message === "file_upload_failed"
+        ? "The private video or thumbnail upload did not finish. Please start the upload again."
+        : friendlyError(error);
     message.classList.add("visible");
   } finally {
     button.disabled = !membershipIsActive();

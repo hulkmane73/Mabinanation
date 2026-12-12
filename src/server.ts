@@ -147,7 +147,7 @@ function membershipIsActive(user: { role: string; membership_expires_at?: string
 }
 
 function normalizeUgandaPhone(input: string) {
-  const compact = input.trim().replace(/[\\s()-]/g, "").replace(/^\\+/, "");
+  const compact = input.trim().replace(/[\s()-]/g, "").replace(/^\+/, "");
   const msisdn = compact.startsWith("0") ? "256" + compact.slice(1) : compact;
   if (!/^256[0-9]{9}$/.test(msisdn)) throw new Error("invalid_phone");
   return msisdn;
@@ -498,7 +498,7 @@ app.post("/wallet/topup", { preHandler: requireUser }, async (_req, reply) => {
 app.get("/videos", { preHandler: requireUser }, async (req) => {
   const user = req.user as SessionUser;
   const result = await db.query(
-    "SELECT v.id,v.title,v.price_ugx,v.created_at,(creator.role='admin') AS is_admin_video,EXISTS(SELECT 1 FROM entitlements e WHERE e.video_id=v.id AND e.user_id=$1) AS purchased FROM videos v JOIN users creator ON creator.id=v.creator_id WHERE v.status='approved' ORDER BY v.created_at DESC LIMIT 50",
+    "SELECT v.id,v.title,v.price_ugx,v.created_at,(creator.role='admin') AS is_admin_video,(EXISTS(SELECT 1 FROM entitlements e WHERE e.video_id=v.id AND e.user_id=$1) OR v.creator_id=$1) AS purchased FROM videos v JOIN users creator ON creator.id=v.creator_id WHERE v.status='approved' ORDER BY v.created_at DESC LIMIT 50",
     [user.id]
   );
   return result.rows;
@@ -674,7 +674,7 @@ app.post("/videos/:id/complete", { preHandler: requireUser }, async (req, reply)
 app.post("/videos/:id/purchase", { preHandler: requireUser }, async (req, reply) => {
   const user = req.user as SessionUser;
   const id = z.string().uuid().safeParse((req.params as { id?: string }).id);
-  const parsed = z.object({ phoneNumber: z.string().trim().min(9).max(20) }).strict().safeParse(req.body);
+  const parsed = z.object({ phoneNumber: z.string().trim().min(9).max(20).optional() }).strict().safeParse(req.body ?? {});
   if (!id.success) return reply.code(404).send({ error: "not_found" });
   if (!parsed.success) return reply.code(400).send({ error: "invalid_input" });
   if (!membershipIsActive(user)) return reply.code(403).send({ error: "membership_required" });
@@ -701,6 +701,7 @@ app.post("/videos/:id/purchase", { preHandler: requireUser }, async (req, reply)
     return reply.send({ ok: true, alreadyOwned: false });
   }
   if (!paymentsEnabled) return reply.code(503).send({ error: "payments_not_configured" });
+  if (!parsed.data.phoneNumber) return reply.code(400).send({ error: "invalid_input" });
   try {
     return reply.code(202).send(await createPendingPayment(user.id, "video_purchase", amount, parsed.data.phoneNumber, id.data));
   } catch (error) {
@@ -717,7 +718,7 @@ app.get("/videos/:id/stream", { preHandler: requireUser }, async (req, reply) =>
   if (!storageReady || !s3) return reply.code(503).send({ error: "storage_not_configured" });
 
   const result = await db.query(
-    "SELECT v.storage_key FROM videos v JOIN entitlements e ON e.video_id=v.id WHERE v.id=$1 AND e.user_id=$2 AND v.status='approved'",
+    "SELECT v.storage_key FROM videos v WHERE v.id=$1 AND v.status='approved' AND (v.creator_id=$2 OR EXISTS(SELECT 1 FROM entitlements e WHERE e.video_id=v.id AND e.user_id=$2))",
     [id.data, user.id]
   );
   const video = result.rows[0] as { storage_key: string } | undefined;

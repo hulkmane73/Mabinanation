@@ -16,6 +16,9 @@ let membership = null;
 let activeView = "watch";
 let videoCatalog = [];
 let videoPreviewObserver = null;
+let coverPreviewObjectUrl = "";
+let coverPreviewToken = 0;
+let coverPreviewTimer = 0;
 let pendingPayment = null;
 
 $("#year").textContent = String(new Date().getFullYear());
@@ -190,7 +193,7 @@ function emptyState(container, text) {
 function membershipIsActive() {
   return Boolean(profile && (profile.role === "admin" || profile.membership_active));
 }
-async function createVideoThumbnail(source) {
+async function createVideoThumbnail(source, requestedTime = null, onDuration = null) {
   const isBlob = source instanceof Blob;
   const sourceUrl = isBlob ? URL.createObjectURL(source) : source;
   const video = document.createElement("video");
@@ -206,16 +209,21 @@ async function createVideoThumbnail(source) {
       video.load();
     });
     if (!video.videoWidth || !video.videoHeight) throw new Error("thumbnail_generation_failed");
+    if (typeof onDuration === "function") onDuration(video.duration);
 
-    if (Number.isFinite(video.duration) && video.duration > 0.5) {
-      const seekTime = Math.min(video.duration - 0.1, Math.min(1.5, video.duration * 0.15));
-      if (seekTime > 0.05) {
-        await new Promise((resolve, reject) => {
-          video.addEventListener("seeked", resolve, { once: true });
-          video.addEventListener("error", () => reject(new Error("thumbnail_generation_failed")), { once: true });
-          video.currentTime = seekTime;
-        });
-      }
+    let seekTime = Number(requestedTime);
+    if (!Number.isFinite(seekTime)) {
+      seekTime = Number.isFinite(video.duration) && video.duration > 0.5
+        ? Math.min(video.duration - 0.1, Math.min(1.5, video.duration * 0.15))
+        : 0;
+    }
+    if (Number.isFinite(video.duration)) seekTime = Math.max(0, Math.min(seekTime, Math.max(0, video.duration - 0.1)));
+    if (seekTime > 0.05) {
+      await new Promise((resolve, reject) => {
+        video.addEventListener("seeked", resolve, { once: true });
+        video.addEventListener("error", () => reject(new Error("thumbnail_generation_failed")), { once: true });
+        video.currentTime = seekTime;
+      });
     }
     if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
       await new Promise((resolve, reject) => {
@@ -246,6 +254,92 @@ async function createVideoThumbnail(source) {
     video.load();
     if (isBlob) URL.revokeObjectURL(sourceUrl);
   }
+}
+
+function formatPlaybackTime(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+  const total = Math.floor(seconds);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const remaining = total % 60;
+  return hours
+    ? hours + ":" + String(minutes).padStart(2, "0") + ":" + String(remaining).padStart(2, "0")
+    : minutes + ":" + String(remaining).padStart(2, "0");
+}
+
+function clearCoverPreview() {
+  coverPreviewToken++;
+  if (coverPreviewTimer) {
+    window.clearTimeout(coverPreviewTimer);
+    coverPreviewTimer = 0;
+  }
+  if (coverPreviewObjectUrl) {
+    URL.revokeObjectURL(coverPreviewObjectUrl);
+    coverPreviewObjectUrl = "";
+  }
+  const picker = $("#coverPicker");
+  if (picker) picker.classList.add("hidden");
+  const range = $("#coverTime");
+  if (range) range.disabled = true;
+}
+
+async function refreshCoverPreview(file, requestedTime = null) {
+  const token = ++coverPreviewToken;
+  const picker = $("#coverPicker");
+  const image = $("#coverPreview");
+  const range = $("#coverTime");
+  const message = $("#coverMessage");
+  picker.classList.remove("hidden");
+  range.disabled = true;
+  message.textContent = "Creating cover photo preview…";
+  message.classList.add("visible");
+  if (coverPreviewObjectUrl) {
+    URL.revokeObjectURL(coverPreviewObjectUrl);
+    coverPreviewObjectUrl = "";
+  }
+  try {
+    const thumbnail = await createVideoThumbnail(file, requestedTime, duration => {
+      if (token !== coverPreviewToken || requestedTime !== null) return;
+      const safeDuration = Number.isFinite(duration) ? Math.max(0, duration) : 0;
+      range.max = String(Math.max(0.1, safeDuration));
+      range.step = safeDuration > 60 ? "0.5" : "0.1";
+      const firstFrame = safeDuration > 0.5
+        ? Math.min(safeDuration - 0.1, Math.min(1.5, safeDuration * 0.15))
+        : 0;
+      range.value = String(firstFrame);
+      $("#coverTimeLabel").textContent = formatPlaybackTime(firstFrame);
+    });
+    if (token !== coverPreviewToken) return;
+    coverPreviewObjectUrl = URL.createObjectURL(thumbnail);
+    image.src = coverPreviewObjectUrl;
+    if (requestedTime !== null) $("#coverTimeLabel").textContent = formatPlaybackTime(requestedTime);
+    range.disabled = false;
+    message.textContent = "This frame will be used as the video cover photo.";
+  } catch {
+    if (token !== coverPreviewToken) return;
+    range.disabled = true;
+    message.textContent = "A frame could not be read from this file. Try an MP4 or WebM video.";
+  }
+}
+
+function handleVideoFileSelection() {
+  const file = $("#videoFile").files[0];
+  if (!file) {
+    clearCoverPreview();
+    return;
+  }
+  refreshCoverPreview(file);
+}
+
+function scheduleCoverFramePreview() {
+  const file = $("#videoFile").files[0];
+  if (!file) return;
+  $("#coverTimeLabel").textContent = formatPlaybackTime(Number($("#coverTime").value));
+  if (coverPreviewTimer) window.clearTimeout(coverPreviewTimer);
+  coverPreviewTimer = window.setTimeout(() => {
+    coverPreviewTimer = 0;
+    refreshCoverPreview(file, Number($("#coverTime").value));
+  }, 180);
 }
 
 function showVideoPreviewPlaceholder(preview) {
@@ -506,6 +600,31 @@ async function downloadWatermarkedVideo(player, videoTitle, label, button, messa
   }
 }
 
+const PLAYER_ICONS = {
+  play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z" fill="currentColor"/></svg>',
+  volume: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/><path d="M16 9a5 5 0 0 1 0 6m2-9a9 9 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  muted: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/><path d="m16 9 5 6m0-6-5 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  fullscreen: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m0-5 7 7m6-7h5v5m0-5-7 7M3 16v5h5m-5 0 7-7m11 2v5h-5m5 0-7-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+};
+
+function makePlayerIconButton(label, iconName, handler, extraClass = "") {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "player-icon-button" + (extraClass ? " " + extraClass : "");
+  button.setAttribute("aria-label", label);
+  button.title = label;
+  button.innerHTML = PLAYER_ICONS[iconName];
+  button.addEventListener("click", handler);
+  return button;
+}
+
+function setPlayerIconButton(button, label, iconName) {
+  button.setAttribute("aria-label", label);
+  button.title = label;
+  button.innerHTML = PLAYER_ICONS[iconName];
+}
+
 async function playVideo(video) {
   try {
     const stream = await request("/videos/" + encodeURIComponent(video.id) + "/stream");
@@ -514,9 +633,9 @@ async function playVideo(video) {
     const title = document.createElement("h3");
     title.textContent = video.title;
     const stage = document.createElement("div");
-    stage.className = "video-stage";
+    stage.className = "video-stage is-paused";
     const player = document.createElement("video");
-    player.controls = true;
+    player.controls = false;
     player.controlsList = "nodownload noremoteplayback nofullscreen";
     player.disablePictureInPicture = true;
     player.crossOrigin = "anonymous";
@@ -525,17 +644,130 @@ async function playVideo(video) {
     player.setAttribute("aria-label", video.title);
     player.src = stream.url;
 
+    const togglePlayback = () => {
+      if (player.paused) player.play().catch(() => setAppMessage("This video could not be started. Tap play to try again.", "warning"));
+      else player.pause();
+    };
+    const bigPlay = makePlayerIconButton("Play video", "play", togglePlayback, "player-big-play");
+    const playButton = makePlayerIconButton("Play video", "play", togglePlayback, "player-play-toggle");
+    const currentTime = document.createElement("span");
+    currentTime.className = "player-time";
+    currentTime.textContent = "0:00";
+    const durationTime = document.createElement("span");
+    durationTime.className = "player-time player-duration";
+    durationTime.textContent = "0:00";
+    const seek = document.createElement("input");
+    seek.className = "player-seek";
+    seek.type = "range";
+    seek.min = "0";
+    seek.max = "1000";
+    seek.value = "0";
+    seek.step = "1";
+    seek.disabled = true;
+    seek.setAttribute("aria-label", "Seek video");
+
+    const controls = document.createElement("div");
+    controls.className = "player-controls";
+    controls.setAttribute("aria-label", "Video player controls");
+    const seekRow = document.createElement("div");
+    seekRow.className = "player-seek-row";
+    seekRow.appendChild(seek);
+
+    const controlRow = document.createElement("div");
+    controlRow.className = "player-control-row";
+    const timeGroup = document.createElement("div");
+    timeGroup.className = "player-time-group";
+    const separator = document.createElement("span");
+    separator.className = "player-time-separator";
+    separator.textContent = "/";
+    timeGroup.append(currentTime, separator, durationTime);
+
+    const muteButton = makePlayerIconButton("Mute video", "volume", () => {
+      player.muted = !player.muted;
+      if (!player.muted && player.volume === 0) player.volume = 0.7;
+      updateVolumeControls();
+    }, "player-mute-button");
+    const volume = document.createElement("input");
+    volume.className = "player-volume";
+    volume.type = "range";
+    volume.min = "0";
+    volume.max = "1";
+    volume.step = "0.05";
+    volume.value = String(player.volume);
+    volume.setAttribute("aria-label", "Volume");
+
+    const fullscreenButton = makePlayerIconButton("Full screen", "fullscreen", async () => {
+      try {
+        if (document.fullscreenElement === stage) await document.exitFullscreen();
+        else if (stage.requestFullscreen) await stage.requestFullscreen();
+        else if (typeof player.webkitEnterFullscreen === "function") player.webkitEnterFullscreen();
+        else throw new Error("fullscreen_unavailable");
+      } catch {
+        setAppMessage("Full screen is not available in this browser.", "warning");
+      }
+    }, "player-fullscreen-button");
+    const volumeGroup = document.createElement("div");
+    volumeGroup.className = "player-volume-group";
+    volumeGroup.append(muteButton, volume);
+    controlRow.append(playButton, timeGroup, volumeGroup, fullscreenButton);
+    controls.append(seekRow, controlRow);
+
+    const updatePlaybackControls = () => {
+      const isPaused = player.paused || player.ended;
+      stage.classList.toggle("is-paused", isPaused);
+      setPlayerIconButton(playButton, isPaused ? "Play video" : "Pause video", isPaused ? "play" : "pause");
+      setPlayerIconButton(bigPlay, "Play video", "play");
+      const duration = Number.isFinite(player.duration) ? player.duration : 0;
+      const position = Number.isFinite(player.currentTime) ? player.currentTime : 0;
+      currentTime.textContent = formatPlaybackTime(position);
+      durationTime.textContent = formatPlaybackTime(duration);
+      seek.disabled = !duration;
+      const progress = duration ? Math.max(0, Math.min(100, position / duration * 100)) : 0;
+      if (!seek.matches(":active")) seek.value = String(Math.round(progress * 10));
+      seek.style.setProperty("--seek-progress", progress + "%");
+    };
+    function updateVolumeControls() {
+      const isMuted = player.muted || player.volume === 0;
+      setPlayerIconButton(muteButton, isMuted ? "Unmute video" : "Mute video", isMuted ? "muted" : "volume");
+      volume.value = String(player.muted ? 0 : player.volume);
+      volume.style.setProperty("--volume-progress", (Number(volume.value) * 100) + "%");
+    }
+    player.addEventListener("play", updatePlaybackControls);
+    player.addEventListener("pause", updatePlaybackControls);
+    player.addEventListener("ended", updatePlaybackControls);
+    player.addEventListener("timeupdate", updatePlaybackControls);
+    player.addEventListener("loadedmetadata", updatePlaybackControls);
+    player.addEventListener("durationchange", updatePlaybackControls);
+    player.addEventListener("volumechange", updateVolumeControls);
     player.addEventListener("contextmenu", event => event.preventDefault());
-    stage.append(player);
+    player.addEventListener("click", togglePlayback);
+    seek.addEventListener("input", () => {
+      const duration = Number.isFinite(player.duration) ? player.duration : 0;
+      if (duration) {
+        player.currentTime = duration * Number(seek.value) / 1000;
+        currentTime.textContent = formatPlaybackTime(player.currentTime);
+        seek.style.setProperty("--seek-progress", seek.value / 10 + "%");
+      }
+    });
+    volume.addEventListener("input", () => {
+      player.volume = Number(volume.value);
+      player.muted = player.volume === 0;
+      updateVolumeControls();
+    });
+    stage.addEventListener("dblclick", event => {
+      if (event.target === player) fullscreenButton.click();
+    });
+    stage.addEventListener("fullscreenchange", () => {
+      const isFullscreen = document.fullscreenElement === stage;
+      fullscreenButton.setAttribute("aria-label", isFullscreen ? "Exit full screen" : "Full screen");
+      fullscreenButton.title = isFullscreen ? "Exit full screen" : "Full screen";
+    });
+    updatePlaybackControls();
+    updateVolumeControls();
+    stage.append(player, bigPlay, controls);
 
     const actions = document.createElement("div");
     actions.className = "button-row video-actions";
-    const fullscreen = makeButton("Full screen", "secondary-button compact", async () => {
-      try {
-        if (document.fullscreenElement) await document.exitFullscreen();
-        else if (stage.requestFullscreen) await stage.requestFullscreen();
-      } catch { setAppMessage("Full screen is not available in this browser.", "warning"); }
-    });
     const downloadButtons = [];
     let downloadInProgress = false;
     const startWatermarkedDownload = quality => async event => {
@@ -570,7 +802,7 @@ async function playVideo(video) {
     const downloadOptimized = makeButton("Download optimized MP4", "secondary-button compact", startWatermarkedDownload("optimized"));
     const downloadHighest = makeButton("Download highest-resolution MP4", "secondary-button compact", startWatermarkedDownload("highest"));
     downloadButtons.push(downloadOptimized, downloadHighest);
-    actions.append(fullscreen, downloadOptimized, downloadHighest);
+    actions.append(downloadOptimized, downloadHighest);
     const downloadMessage = document.createElement("p");
     downloadMessage.id = "videoDownloadMessage";
     downloadMessage.className = "message";
@@ -892,7 +1124,7 @@ async function uploadVideo(event) {
   button.disabled = true;
   try {
     button.textContent = "Creating video thumbnail…";
-    const thumbnail = await createVideoThumbnail(videoFile);
+    const thumbnail = await createVideoThumbnail(videoFile, Number($("#coverTime").value));
     const payload = {
       title: $("#videoTitle").value.trim(),
       priceUgx: Number($("#videoPrice").value),

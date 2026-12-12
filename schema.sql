@@ -8,10 +8,12 @@ CREATE TABLE IF NOT EXISTS users (
   age_status TEXT NOT NULL DEFAULT 'unverified' CHECK (age_status IN ('unverified','pending','verified','rejected')),
   creator_status TEXT NOT NULL DEFAULT 'none' CHECK (creator_status IN ('none','pending','verified','rejected')),
   banned BOOLEAN NOT NULL DEFAULT FALSE,
+  age_verification_ref TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Store whole Ugandan shillings. Ledger entries are intended to be append-only.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS age_verification_ref TEXT;
+
 CREATE TABLE IF NOT EXISTS ledger (
   id BIGSERIAL PRIMARY KEY,
   user_id UUID NOT NULL REFERENCES users(id),
@@ -83,3 +85,7 @@ CREATE TABLE IF NOT EXISTS payments (
 
 CREATE INDEX IF NOT EXISTS ledger_user_id_idx ON ledger (user_id);
 CREATE INDEX IF NOT EXISTS videos_status_idx ON videos (status);
+CREATE INDEX IF NOT EXISTS users_age_status_idx ON users (age_status);
+CREATE INDEX IF NOT EXISTS users_creator_status_idx ON users (creator_status);
+CREATE INDEX IF NOT EXISTS model_releases_video_id_idx ON model_releases (video_id);
+CREATE INDEX IF NOT EXISTS reports_status_idx ON reports (status);

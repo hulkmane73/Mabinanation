@@ -668,7 +668,7 @@ async function loadAdmin() {
         const item = queueItem(row.title, row.reason);
         addDecisionButtons(item, [
           { label: "Action report", className: "primary-button compact", run: () => decide("/mod/reports/" + row.id + "/decision", { status: "actioned" }, "Report action recorded.") },
-          { label: "Dismiss report", className: "secondary-button compact", run: () => decide("/mod/reports/" + row.id + "/decision", { status: "dismissed" }, "Report dismissed.")
+          { label: "Dismiss report", className: "secondary-button compact", run: () => decide("/mod/reports/" + row.id + "/decision", { status: "dismissed" }, "Report dismissed.") }
         ]);
         container.appendChild(item);
       }

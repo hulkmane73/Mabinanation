@@ -89,6 +89,7 @@ type SessionUser = {
   age_status: string;
   creator_status: string;
   membership_expires_at: string | null;
+  trial_expires_at: string | null;
 };
 
 async function requireUser(req: FastifyRequest, reply: FastifyReply) {
@@ -100,11 +101,11 @@ async function requireUser(req: FastifyRequest, reply: FastifyReply) {
 
   const claims = req.user as SessionUser;
   const result = await db.query(
-    "SELECT role, age_status, creator_status, membership_expires_at, banned FROM users WHERE id = $1",
+    "SELECT role, age_status, creator_status, membership_expires_at, trial_expires_at, banned FROM users WHERE id = $1",
     [claims.id]
   );
   const user = result.rows[0] as
-    | { role: string; age_status: string; creator_status: string; membership_expires_at: string | null; banned: boolean }
+    | { role: string; age_status: string; creator_status: string; membership_expires_at: string | null; trial_expires_at: string | null; banned: boolean }
     | undefined;
 
   if (!user || user.banned) {
@@ -141,9 +142,16 @@ async function balance(client: pg.Pool | pg.PoolClient, userId: string) {
   return Number(result.rows[0].balance);
 }
 
-function membershipIsActive(user: { role: string; membership_expires_at?: string | null }) {
-  return user.role === "admin" ||
-    Boolean(user.membership_expires_at && new Date(user.membership_expires_at).getTime() > Date.now());
+function trialIsActive(user: { trial_expires_at?: string | null }) {
+  return Boolean(user.trial_expires_at && new Date(user.trial_expires_at).getTime() > Date.now());
+}
+
+function paidMembershipIsActive(user: { membership_expires_at?: string | null }) {
+  return Boolean(user.membership_expires_at && new Date(user.membership_expires_at).getTime() > Date.now());
+}
+
+function membershipIsActive(user: { role: string; membership_expires_at?: string | null; trial_expires_at?: string | null }) {
+  return user.role === "admin" || trialIsActive(user) || paidMembershipIsActive(user);
 }
 
 function normalizeUgandaPhone(input: string) {
@@ -278,7 +286,7 @@ async function applyMtnPaymentStatus(paymentId: string, providerStatus: string) 
         [payment.user_id, -amount, paymentId, "membership-fee:" + paymentId]
       );
       await client.query(
-        "UPDATE users SET membership_expires_at=GREATEST(COALESCE(membership_expires_at,now()),now()) + INTERVAL '30 days' WHERE id=$1",
+        "UPDATE users SET membership_expires_at=GREATEST(COALESCE(membership_expires_at,now()),COALESCE(trial_expires_at,now()),now()) + INTERVAL '30 days' WHERE id=$1",
         [payment.user_id]
       );
     } else if (payment.payment_kind === "video_purchase" && payment.video_id) {
@@ -336,7 +344,7 @@ app.post("/auth/register", {
 
   try {
     const result = await db.query(
-      "INSERT INTO users(email,password_hash,role) VALUES($1,$2,$3) RETURNING id,role",
+      "INSERT INTO users(email,password_hash,role,trial_expires_at) VALUES($1,$2,$3,now() + INTERVAL '20 days') RETURNING id,role",
       [email, passwordHash, role]
     );
     const user = result.rows[0] as { id: string; role: string };
@@ -376,12 +384,16 @@ app.post("/auth/login", {
 app.get("/auth/me", { preHandler: requireUser }, async (req, reply) => {
   const user = req.user as SessionUser;
   const result = await db.query(
-    "SELECT id,email,role,age_status,creator_status,membership_expires_at,created_at FROM users WHERE id=$1",
+    "SELECT id,email,role,age_status,creator_status,membership_expires_at,trial_expires_at,created_at FROM users WHERE id=$1",
     [user.id]
   );
   if (!result.rows[0]) return reply.code(404).send({ error: "not_found" });
-  const member = result.rows[0] as { role: string; membership_expires_at: string | null };
-  return reply.send({ ...result.rows[0], membership_active: membershipIsActive(member) });
+  const member = result.rows[0] as { role: string; membership_expires_at: string | null; trial_expires_at: string | null };
+  return reply.send({
+    ...result.rows[0],
+    membership_active: membershipIsActive(member),
+    trial_active: trialIsActive(member)
+  });
 });
 
 app.post("/account/age-verification", { preHandler: requireUser }, async (req, reply) => {
@@ -417,6 +429,7 @@ app.post("/creator/apply", { preHandler: requireUser }, async (req, reply) => {
 app.get("/pricing", async () => ({
   membership_monthly_ugx: membershipPriceUgx,
   admin_video_ugx: adminVideoPriceUgx,
+  trial_days_free: 20,
   payments_enabled: paymentsEnabled
 }));
 
@@ -424,6 +437,9 @@ app.get("/membership", { preHandler: requireUser }, async (req) => {
   const user = req.user as SessionUser;
   return {
     active: membershipIsActive(user),
+    paid_active: paidMembershipIsActive(user),
+    trial_active: trialIsActive(user),
+    trial_expires_at: user.trial_expires_at,
     expires_at: user.membership_expires_at,
     monthly_price_ugx: membershipPriceUgx,
     payments_enabled: paymentsEnabled
@@ -433,6 +449,7 @@ app.get("/membership", { preHandler: requireUser }, async (req) => {
 app.post("/membership/checkout", { preHandler: requireUser }, async (req, reply) => {
   const user = req.user as SessionUser;
   if (user.role === "admin") return reply.send({ active: true, exempt: true });
+  if (trialIsActive(user)) return reply.code(409).send({ error: "trial_active" });
   if (!paymentsEnabled) return reply.code(503).send({ error: "payments_not_configured" });
   const parsed = z.object({ phoneNumber: z.string().trim().min(9).max(20) }).strict().safeParse(req.body);
   if (!parsed.success) return reply.code(400).send({ error: "invalid_input" });
@@ -568,11 +585,11 @@ app.post("/videos", { preHandler: requireUser }, async (req, reply) => {
   try {
     await client.query("BEGIN");
     const current = await client.query(
-      "SELECT role,membership_expires_at,banned FROM users WHERE id=$1 FOR UPDATE",
+      "SELECT role,membership_expires_at,trial_expires_at,banned FROM users WHERE id=$1 FOR UPDATE",
       [user.id]
     );
     const state = current.rows[0] as
-      | { role: string; membership_expires_at: string | null; banned: boolean }
+      | { role: string; membership_expires_at: string | null; trial_expires_at: string | null; banned: boolean }
       | undefined;
     if (!state || state.banned || !membershipIsActive(state)) {
       await client.query("ROLLBACK");
@@ -692,6 +709,7 @@ app.post("/videos/:id/purchase", { preHandler: requireUser }, async (req, reply)
     [user.id, id.data]
   );
   if (existing.rows[0]) return reply.send({ ok: true, alreadyOwned: true });
+  if (trialIsActive(user)) return reply.send({ ok: true, alreadyOwned: false, trialAccess: true });
   const amount = Number(row.price_ugx);
   if (amount === 0) {
     await db.query(
@@ -718,8 +736,8 @@ app.get("/videos/:id/stream", { preHandler: requireUser }, async (req, reply) =>
   if (!storageReady || !s3) return reply.code(503).send({ error: "storage_not_configured" });
 
   const result = await db.query(
-    "SELECT v.storage_key FROM videos v WHERE v.id=$1 AND v.status='approved' AND (v.creator_id=$2 OR EXISTS(SELECT 1 FROM entitlements e WHERE e.video_id=v.id AND e.user_id=$2))",
-    [id.data, user.id]
+    "SELECT v.storage_key FROM videos v WHERE v.id=$1 AND v.status='approved' AND (v.creator_id=$2 OR $3::boolean OR EXISTS(SELECT 1 FROM entitlements e WHERE e.video_id=v.id AND e.user_id=$2))",
+    [id.data, user.id, trialIsActive(user)]
   );
   const video = result.rows[0] as { storage_key: string } | undefined;
   if (!video) return reply.code(403).send({ error: "purchase_required" });

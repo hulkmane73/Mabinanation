@@ -65,7 +65,7 @@
           <div><p class="eyebrow">WATCH</p><h2>Made here. Shared here.</h2></div>
           <button id="refreshVideos" class="text-button" type="button">Refresh</button>
         </div>
-        <p class="muted">Browse approved videos. Membership is UGX 10,000 per 30 days. Admin videos cost UGX 20,000 each; creators set their own video prices.</p>
+        <p class="muted">Your first 20 days after signup are free for uploading and watching approved videos. After that, membership is UGX 10,000 per 30 days; admin videos cost UGX 20,000 each and creators set their own prices.</p>
         <div id="playerArea" class="player-area hidden"></div>
         <div id="videoList" class="video-list"><p class="muted">Loading stories…</p></div>
       </section>
@@ -75,12 +75,12 @@
         <h2>Your membership and wallet</h2>
         <div class="membership-card">
           <p class="eyebrow">MONTHLY MEMBERSHIP</p>
-          <h3 id="membershipPrice">UGX 10,000 / 30 days</h3>
+          <h3 id="membershipPrice">UGX 10,000 / 30 days after trial</h3>
           <p id="membershipStatus" class="muted">Checking membership…</p>
           <label for="membershipPhone">MTN Uganda phone number</label>
           <input id="membershipPhone" type="tel" inputmode="tel" autocomplete="tel" placeholder="07… or +256…" maxlength="20">
           <button id="membershipButton" class="primary-button compact" type="button">Checking payments…</button>
-          <p class="field-hint">Renew manually every 30 days. Mabina Nation will not automatically debit your phone.</p>
+          <p class="field-hint">After the 20-day free trial, renew manually every 30 days. Mabina Nation will not automatically debit your phone.</p>
         </div>
         <div class="wallet-card">
           <p class="muted">Wallet and creator earnings</p>
@@ -89,7 +89,7 @@
         </div>
         <div id="paymentNotice" class="notice warning hidden">
           <strong>MTN MoMo checkout is not configured.</strong>
-          <span>No charge will be made until the site's MTN credentials are added. You can browse the site now; checkout will become available after setup.</span>
+          <span>Your first 20 days are free without MoMo. After the trial, paid membership and video checkout require the site's MTN credentials.</span>
         </div>
         <div id="pendingPayment" class="panel hidden">
           <h3>Payment awaiting confirmation</h3>
@@ -105,7 +105,7 @@
         <div id="uploadGate" class="panel"></div>
         <form id="uploadForm" class="panel">
           <h3>New video</h3>
-          <p class="muted">Members can submit videos. Uploads stay private until a moderator approves them. No nudity or sexual content. Anyone shown must be an adult and have signed a release.</p>
+          <p class="muted">Uploads are free during your first 20 days. Submissions stay private until a moderator approves them. No nudity or sexual content. Anyone shown must be an adult and have signed a release.</p>
           <label for="videoTitle">Video title</label>
           <input id="videoTitle" type="text" maxlength="200" required>
           <label for="videoPrice">Your video price (UGX)</label>
@@ -136,7 +136,7 @@
         </div>
       </section>
 
-      <div class="member-footer"><span id="accountStatus"></span><span id="footerPaymentStatus">Membership is UGX 10,000 every 30 days.</span></div>
+      <div class="member-footer"><span id="accountStatus"></span><span id="footerPaymentStatus">First 20 days free after signup. Membership is UGX 10,000 every 30 days afterward.</span></div>
     </section>
 
     <footer class="site-footer">

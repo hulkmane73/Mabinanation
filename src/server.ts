@@ -797,6 +797,7 @@ if (storageReady && s3) {
     app.log.warn({ err: error }, "Could not configure storage CORS");
   }
 }
+app.log.info({ configured: storageReady }, "Private object storage configuration");
 
 await app.register(fastifyStatic, {
   root: join(process.cwd(), "public"),

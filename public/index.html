@@ -3,23 +3,23 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#faf7f2">
-  <meta name="description" content="Mabina Nation — celebrating Uganda through fashion, culture and tourism.">
-  <title>Mabina Nation</title>
+  <meta name="theme-color" content="#f6f2e9">
+  <meta name="description" content="Watch, create and share stories from Uganda on Mabina Nation.">
+  <title>Mabina Nation | Watch, Wallet, Upload</title>
   <link rel="stylesheet" href="/styles.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
   <main class="wrap">
     <header class="site-header">
-      <a class="brand" href="/" aria-label="Mabina Nation home">Mabina Nation</a>
+      <a class="brand" href="/" aria-label="Mabina Nation home">Mabina Nation<span class="brand-dot">.</span></a>
       <span class="location">UGANDA · CULTURE · STYLE</span>
     </header>
 
     <section class="hero">
       <p class="eyebrow">A home for Ugandan creativity</p>
       <h1>Stories, style<br>and culture.</h1>
-      <p class="intro">Discover the people and places shaping Uganda’s creative scene.</p>
+      <p class="intro">Watch local stories, support creators and share the places and people shaping Uganda.</p>
     </section>
 
     <section id="authPanel" class="auth-card" aria-labelledby="authHeading">
@@ -38,16 +38,101 @@
           <p id="passwordHint" class="field-hint">Use at least 10 characters.</p>
           <button id="submitButton" class="primary-button" type="submit">Log in</button>
         </form>
-        <p id="message" class="message" role="status" aria-live="polite"></p>
+        <p id="authMessage" class="message" role="status" aria-live="polite"></p>
       </div>
     </section>
 
-    <section id="accountPanel" class="account-card hidden" aria-live="polite">
-      <p class="eyebrow">YOUR ACCOUNT</p>
-      <h2 id="welcomeHeading">You’re signed in.</h2>
-      <p id="accountEmail" class="muted"></p>
-      <p class="account-copy">Your Mabina Nation account is ready. More services will appear here as payments and media hosting are connected.</p>
-      <button id="logoutButton" class="secondary-button" type="button">Log out</button>
+    <section id="appShell" class="app-shell hidden">
+      <div class="member-bar">
+        <div>
+          <p class="eyebrow">YOUR MABINA NATION</p>
+          <h2 id="welcomeHeading">Welcome</h2>
+          <p id="accountEmail" class="muted"></p>
+        </div>
+        <button id="logoutButton" class="secondary-button" type="button">Log out</button>
+      </div>
+
+      <nav class="member-nav" aria-label="Member pages">
+        <button class="nav-button active" data-view="watch" type="button">Watch</button>
+        <button class="nav-button" data-view="wallet" type="button">Wallet</button>
+        <button class="nav-button" data-view="upload" type="button">Upload</button>
+        <button id="adminNav" class="nav-button hidden" data-view="admin" type="button">Review</button>
+      </nav>
+      <p id="appMessage" class="notice" role="status" aria-live="polite"></p>
+
+      <section id="view-watch" class="view">
+        <div class="section-heading">
+          <div><p class="eyebrow">WATCH</p><h2>Made here. Shared here.</h2></div>
+          <button id="refreshVideos" class="text-button" type="button">Refresh</button>
+        </div>
+        <p class="muted">Explore approved stories from Ugandan creators. A verified account is required to open videos.</p>
+        <div id="playerArea" class="player-area hidden"></div>
+        <div id="videoList" class="video-list"><p class="muted">Loading stories…</p></div>
+      </section>
+
+      <section id="view-wallet" class="view hidden">
+        <p class="eyebrow">WALLET</p>
+        <h2>Your Mabina wallet</h2>
+        <div class="wallet-card">
+          <p class="muted">Available balance</p>
+          <p id="walletBalance" class="balance">UGX 0</p>
+          <p class="muted">Your balance is calculated from recorded wallet transactions.</p>
+        </div>
+        <div class="notice warning">
+          <strong>MTN MoMo top-ups are not active yet.</strong>
+          <span>No payment will be requested or accepted until MTN sandbox credentials and payment verification are configured.</span>
+        </div>
+        <button id="topupButton" class="primary-button disabled-button" type="button" disabled>Top up unavailable</button>
+      </section>
+
+      <section id="view-upload" class="view hidden">
+        <p class="eyebrow">UPLOAD</p>
+        <h2>Share your story</h2>
+        <div id="uploadGate" class="panel"></div>
+        <div id="ageFormWrap" class="panel hidden">
+          <h3>Age review</h3>
+          <p class="muted">Enter a reference issued by an age-verification service. A site moderator must review it before your account is marked verified. Do not enter or upload your ID number or ID image here.</p>
+          <form id="ageForm">
+            <label for="ageReference">Verification reference</label>
+            <input id="ageReference" type="text" minlength="6" maxlength="250" required>
+            <button class="primary-button compact" type="submit">Send for review</button>
+          </form>
+        </div>
+        <div id="creatorFormWrap" class="panel hidden">
+          <h3>Creator access</h3>
+          <p class="muted">Apply to upload videos. A moderator reviews creator requests.</p>
+          <button id="creatorApplyButton" class="primary-button compact" type="button">Apply as a creator</button>
+        </div>
+
+        <form id="uploadForm" class="panel hidden">
+          <h3>New video</h3>
+          <p class="muted">Videos stay private until a moderator reviews and approves them. Sexual or nude content is not accepted.</p>
+          <label for="videoTitle">Video title</label>
+          <input id="videoTitle" type="text" maxlength="200" required>
+          <label for="videoPrice">Price (UGX)</label>
+          <input id="videoPrice" type="number" min="0" max="100000000" step="1" value="0" required>
+          <label for="videoFile">Video file (MP4, WebM or MOV; maximum 200 MB)</label>
+          <input id="videoFile" type="file" accept="video/mp4,video/webm,video/quicktime" required>
+          <div class="model-heading"><h3>Every person shown</h3><button id="addModelButton" class="text-button" type="button">Add person</button></div>
+          <div id="modelsWrap"></div>
+          <label class="check-row"><input id="contentRules" type="checkbox" required><span>I confirm everyone shown is an adult, has consented, and this video follows the site rules.</span></label>
+          <button id="uploadButton" class="primary-button" type="submit">Upload for review</button>
+          <p id="uploadMessage" class="message" role="status" aria-live="polite"></p>
+        </form>
+      </section>
+
+      <section id="view-admin" class="view hidden">
+        <div class="section-heading"><div><p class="eyebrow">MODERATION</p><h2>Review submissions</h2></div><button id="refreshAdmin" class="text-button" type="button">Refresh</button></div>
+        <p class="muted">Check verification references and private consent releases before approving content.</p>
+        <div class="moderation-grid">
+          <section class="panel"><h3>Age checks</h3><div id="ageQueue" class="queue"><p class="muted">Loading…</p></div></section>
+          <section class="panel"><h3>Creator requests</h3><div id="creatorQueue" class="queue"><p class="muted">Loading…</p></div></section>
+          <section class="panel wide-panel"><h3>Videos and model releases</h3><div id="contentQueue" class="queue"><p class="muted">Loading…</p></div></section>
+          <section class="panel wide-panel"><h3>Reports</h3><div id="reportQueue" class="queue"><p class="muted">Loading…</p></div></section>
+        </div>
+      </section>
+
+      <div class="member-footer"><span id="accountStatus"></span><span>Payments remain off until MTN MoMo is configured.</span></div>
     </section>
 
     <footer class="site-footer">

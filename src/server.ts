@@ -6,8 +6,15 @@ import fastifyStatic from "@fastify/static";
 import argon2 from "argon2";
 import pg from "pg";
 import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
+import { createReadStream, createWriteStream } from "node:fs";
+import { mkdtemp, rm, stat } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pipeline } from "node:stream/promises";
 import {
+  DeleteObjectsCommand,
   GetObjectCommand,
   HeadObjectCommand,
   PutBucketCorsCommand,
@@ -66,6 +73,13 @@ const db = new pg.Pool({
 });
 const app = Fastify({ logger: true, bodyLimit: 1_048_576 });
 await db.query("ALTER TABLE videos ADD COLUMN IF NOT EXISTS thumbnail_key TEXT");
+await db.query("ALTER TABLE videos ADD COLUMN IF NOT EXISTS optimized_480_key TEXT");
+await db.query("ALTER TABLE videos ADD COLUMN IF NOT EXISTS optimized_720_key TEXT");
+await db.query("ALTER TABLE videos ADD COLUMN IF NOT EXISTS optimization_status TEXT NOT NULL DEFAULT 'not_requested' CHECK (optimization_status IN ('not_requested','waiting_for_upload','pending','processing','ready','failed'))");
+await db.query("ALTER TABLE videos ADD COLUMN IF NOT EXISTS optimization_started_at TIMESTAMPTZ");
+await db.query("ALTER TABLE videos ADD COLUMN IF NOT EXISTS optimization_attempts INT NOT NULL DEFAULT 0");
+await db.query("CREATE INDEX IF NOT EXISTS videos_optimization_queue_idx ON videos(optimization_status, optimization_started_at, created_at)");
+await db.query("UPDATE videos SET optimization_status='pending' WHERE status IN ('approved','pending_review') AND optimization_status='not_requested'");
 
 await app.register(fastifyHelmet, {
   contentSecurityPolicy: {
@@ -643,7 +657,7 @@ app.post("/videos", { preHandler: requireUser }, async (req, reply) => {
 
     const priceUgx = state.role === "admin" ? adminVideoPriceUgx : parsed.data.priceUgx;
     const result = await client.query(
-      "INSERT INTO videos(creator_id,title,price_ugx,storage_key,thumbnail_key,status) VALUES($1,$2,$3,$4,$5,'quarantined') RETURNING id",
+      "INSERT INTO videos(creator_id,title,price_ugx,storage_key,thumbnail_key,status,optimization_status) VALUES($1,$2,$3,$4,$5,'quarantined','waiting_for_upload') RETURNING id",
       [user.id, parsed.data.title, priceUgx, key, thumbnailKey]
     );
     videoId = String(result.rows[0].id);
@@ -745,7 +759,7 @@ app.post("/videos/:id/complete", { preHandler: requireUser }, async (req, reply)
   }
 
   await db.query(
-    "UPDATE videos SET status='pending_review' WHERE id=$1 AND creator_id=$2 AND status='quarantined'",
+    "UPDATE videos SET status='pending_review',optimization_status='pending',optimization_started_at=NULL WHERE id=$1 AND creator_id=$2 AND status='quarantined'",
     [id.data, user.id]
   );
   await audit(user.id, "video_submitted_for_review", id.data);
@@ -800,19 +814,43 @@ app.get("/videos/:id/stream", { preHandler: requireUser }, async (req, reply) =>
   if (!storageReady || !s3) return reply.code(503).send({ error: "storage_not_configured" });
 
   const result = await db.query(
-    "SELECT v.storage_key FROM videos v WHERE v.id=$1 AND v.status='approved' AND (v.creator_id=$2 OR $3::boolean OR EXISTS(SELECT 1 FROM entitlements e WHERE e.video_id=v.id AND e.user_id=$2))",
+    "SELECT v.storage_key,v.optimized_480_key,v.optimized_720_key FROM videos v WHERE v.id=$1 AND v.status='approved' AND (v.creator_id=$2 OR $3::boolean OR EXISTS(SELECT 1 FROM entitlements e WHERE e.video_id=v.id AND e.user_id=$2))",
     [id.data, user.id, trialIsActive(user)]
   );
-  const video = result.rows[0] as { storage_key: string } | undefined;
+  const video = result.rows[0] as
+    | { storage_key: string; optimized_480_key: string | null; optimized_720_key: string | null }
+    | undefined;
   if (!video) return reply.code(403).send({ error: "purchase_required" });
 
-  const url = await getSignedUrl(
+  const expiresInSeconds = 3600;
+  const sign = (key: string) => getSignedUrl(
     s3,
-    new GetObjectCommand({ Bucket: bucket, Key: video.storage_key }),
-    { expiresIn: 300 }
+    new GetObjectCommand({ Bucket: bucket, Key: key }),
+    { expiresIn: expiresInSeconds }
   );
+  const [url, fastUrl, balancedUrl] = await Promise.all([
+    sign(video.storage_key),
+    video.optimized_480_key ? sign(video.optimized_480_key) : Promise.resolve(null),
+    video.optimized_720_key ? sign(video.optimized_720_key) : Promise.resolve(null)
+  ]);
   reply.header("Cache-Control", "no-store");
-  return reply.send({ url, expiresInSeconds: 300 });
+  return reply.send({ url, fastUrl, balancedUrl, expiresInSeconds });
+});
+
+app.get("/videos/:id/optimization", { preHandler: requireUser }, async (req, reply) => {
+  const user = req.user as SessionUser;
+  const id = z.string().uuid().safeParse((req.params as { id?: string }).id);
+  if (!id.success) return reply.code(404).send({ error: "not_found" });
+  const result = await db.query(
+    "SELECT optimization_status,creator_id FROM videos WHERE id=$1",
+    [id.data]
+  );
+  const row = result.rows[0] as { optimization_status: string; creator_id: string } | undefined;
+  if (!row) return reply.code(404).send({ error: "not_found" });
+  if (row.creator_id !== user.id && user.role !== "admin" && user.role !== "moderator") {
+    return reply.code(403).send({ error: "forbidden" });
+  }
+  return reply.send({ status: row.optimization_status });
 });
 
 app.get("/wallet/topup/:id", { preHandler: requireUser }, async (_req, reply) => {
@@ -904,6 +942,99 @@ app.post("/games/:id/session", { preHandler: requireUser }, async (req, reply) =
 });
 
 const moderators = [requireUser, requireRole("moderator", "admin")];
+
+app.get("/mod/published-videos", { preHandler: [requireUser, requireRole("admin")] }, async () => {
+  return (await db.query(
+    "SELECT id,title,status,created_at,optimization_status,(status='removed') AS cleanup_pending FROM videos WHERE status='approved' OR (status='removed' AND storage_key<>('removed/'||id::text)) ORDER BY created_at DESC"
+  )).rows;
+});
+
+app.delete("/mod/videos/:id", { preHandler: [requireUser, requireRole("admin")] }, async (req, reply) => {
+  const user = req.user as SessionUser;
+  const id = z.string().uuid().safeParse((req.params as { id?: string }).id);
+  if (!id.success) return reply.code(404).send({ error: "not_found" });
+
+  const client = await db.connect();
+  let video: { id: string; title: string; status: string; storage_key: string; thumbnail_key: string | null; optimized_480_key: string | null; optimized_720_key: string | null } | undefined;
+  let releaseKeys: string[] = [];
+  try {
+    await client.query("BEGIN");
+    const result = await client.query(
+      "SELECT id,title,status,storage_key,thumbnail_key,optimized_480_key,optimized_720_key FROM videos WHERE id=$1 AND (status='approved' OR (status='removed' AND storage_key<>('removed/'||id::text))) FOR UPDATE",
+      [id.data]
+    );
+    video = result.rows[0] as typeof video;
+    if (!video) {
+      await client.query("ROLLBACK");
+      return reply.code(404).send({ error: "not_found" });
+    }
+    const releases = await client.query(
+      "SELECT consent_doc_key FROM model_releases WHERE video_id=$1",
+      [id.data]
+    );
+    releaseKeys = (releases.rows as Array<{ consent_doc_key: string }>).map(row => row.consent_doc_key);
+    if (video.status === "approved") {
+      await client.query("UPDATE videos SET status='removed' WHERE id=$1", [id.data]);
+      await client.query(
+        "INSERT INTO audit_log(actor_id,action,target,detail) VALUES($1,'video_removed',$2,$3)",
+        [user.id, id.data, { title: video.title, media_cleanup: "pending" }]
+      );
+    } else {
+      await client.query(
+        "INSERT INTO audit_log(actor_id,action,target,detail) VALUES($1,'video_removal_cleanup_retried',$2,$3)",
+        [user.id, id.data, { title: video.title }]
+      );
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  if (!video) return reply.code(404).send({ error: "not_found" });
+  if (!storageReady || !s3) return reply.code(202).send({ ok: true, removed: true, cleanupPending: true });
+
+  const keys = [
+    video.storage_key,
+    video.thumbnail_key,
+    video.optimized_480_key,
+    video.optimized_720_key,
+    ...releaseKeys
+  ].filter((key): key is string => Boolean(key));
+  try {
+    if (keys.length) {
+      const deleted = await s3.send(new DeleteObjectsCommand({
+        Bucket: bucket,
+        Delete: { Objects: keys.map(Key => ({ Key })), Quiet: true }
+      }));
+      if (deleted.Errors?.length) throw new Error("object_delete_failed");
+    }
+  } catch (error) {
+    req.log.error({ err: error, videoId: id.data }, "Removed video media cleanup is pending");
+    return reply.code(202).send({ ok: true, removed: true, cleanupPending: true });
+  }
+
+  const cleanup = await db.connect();
+  try {
+    await cleanup.query("BEGIN");
+    await cleanup.query("DELETE FROM model_releases WHERE video_id=$1", [id.data]);
+    await cleanup.query("UPDATE reports SET status='actioned' WHERE video_id=$1 AND status='open'", [id.data]);
+    await cleanup.query(
+      "UPDATE videos SET storage_key='removed/'||id::text,thumbnail_key=NULL,optimized_480_key=NULL,optimized_720_key=NULL,optimization_status='not_requested',optimization_started_at=NULL WHERE id=$1 AND status='removed'",
+      [id.data]
+    );
+    await cleanup.query("COMMIT");
+  } catch (error) {
+    await cleanup.query("ROLLBACK");
+    req.log.error({ err: error, videoId: id.data }, "Removed video database cleanup is pending");
+    return reply.code(202).send({ ok: true, removed: true, cleanupPending: true });
+  } finally {
+    cleanup.release();
+  }
+  return reply.send({ ok: true, removed: true, cleanupPending: false });
+});
 
 app.get("/mod/age-queue", { preHandler: moderators }, async () => {
   return (await db.query(
@@ -1128,7 +1259,130 @@ await app.register(fastifyStatic, {
   prefix: "/"
 });
 
+const ffmpegRequire = createRequire(import.meta.url);
+const ffmpegBinary = ffmpegRequire("ffmpeg-static") as string | null;
+
+async function removeStoredObjects(keys: string[]) {
+  if (!keys.length) return;
+  if (!storageReady || !s3) throw new Error("storage_not_configured");
+  const result = await s3.send(new DeleteObjectsCommand({
+    Bucket: bucket,
+    Delete: { Objects: keys.map(Key => ({ Key })), Quiet: true }
+  }));
+  if (result.Errors?.length) throw new Error("object_delete_failed");
+}
+
+async function runFfmpeg(args: string[]) {
+  if (!ffmpegBinary) throw new Error("ffmpeg_unavailable");
+  await new Promise<void>((resolve, reject) => {
+    const process = spawn(ffmpegBinary, args, { stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    process.stderr?.on("data", data => {
+      stderr = (stderr + String(data)).slice(-3000);
+    });
+    process.once("error", reject);
+    process.once("close", code => {
+      if (code === 0) resolve();
+      else reject(new Error("ffmpeg_failed: " + (stderr || String(code))));
+    });
+  });
+}
+
+async function optimizeVideo(job: { id: string; storage_key: string; optimization_attempts: number }) {
+  if (!s3 || !ffmpegBinary) throw new Error("video_optimizer_unavailable");
+  const directory = await mkdtemp(join(tmpdir(), "mabina-video-"));
+  const inputPath = join(directory, "source-video");
+  const uploadedKeys: string[] = [];
+  let storedInDatabase = false;
+  try {
+    const source = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: job.storage_key }));
+    if (!source.Body) throw new Error("source_video_unavailable");
+    const originalBytes = Number(source.ContentLength ?? 0);
+    await pipeline(source.Body as NodeJS.ReadableStream, createWriteStream(inputPath));
+
+    const variants = [
+      { name: "fast", keyField: "optimized_480_key", width: 854, height: 480, crf: "29", maxRate: "1200k", buffer: "2400k" },
+      { name: "balanced", keyField: "optimized_720_key", width: 1280, height: 720, crf: "25", maxRate: "2800k", buffer: "5600k" }
+    ];
+    const keys: { fast: string | null; balanced: string | null } = { fast: null, balanced: null };
+    for (const variant of variants) {
+      const outputPath = join(directory, variant.name + ".mp4");
+      const filter = "scale=w='min(" + variant.width + ",iw)':h='min(" + variant.height + ",ih)':force_original_aspect_ratio=decrease:force_divisible_by=2";
+      const args = [
+        "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", inputPath,
+        "-map", "0:v:0", "-map", "0:a:0?",
+        "-vf", filter, "-c:v", "libx264", "-preset", "ultrafast", "-crf", variant.crf,
+        "-maxrate", variant.maxRate, "-bufsize", variant.buffer, "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-threads", "1",
+        "-movflags", "+faststart", "-f", "mp4", outputPath
+      ];
+      try {
+        await runFfmpeg(args);
+        const outputInfo = await stat(outputPath);
+        if (!outputInfo.size || (originalBytes > 0 && outputInfo.size >= originalBytes)) continue;
+        const key = "optimized/" + variant.name + "/" + job.id + ".mp4";
+        await s3.send(new PutObjectCommand({
+          Bucket: bucket,
+          Key: key,
+          Body: createReadStream(outputPath),
+          ContentLength: outputInfo.size,
+          ContentType: "video/mp4",
+          Metadata: { video_id: job.id, optimized_profile: variant.name }
+        }));
+        keys[variant.name as "fast" | "balanced"] = key;
+        uploadedKeys.push(key);
+      } catch (error) {
+        app.log.warn({ videoId: job.id, profile: variant.name, err: error }, "Video playback variant could not be generated");
+      }
+    }
+    if (!keys.fast && !keys.balanced) throw new Error("video_variants_unavailable");
+    const saved = await db.query(
+      "UPDATE videos SET optimized_480_key=$2,optimized_720_key=$3,optimization_status='ready',optimization_started_at=NULL WHERE id=$1 AND status<>'removed' RETURNING id",
+      [job.id, keys.fast, keys.balanced]
+    );
+    if (!saved.rows[0]) throw new Error("video_removed_during_optimization");
+    storedInDatabase = true;
+  } finally {
+    if (!storedInDatabase && uploadedKeys.length) {
+      try { await removeStoredObjects(uploadedKeys); }
+      catch (error) { app.log.error({ videoId: job.id, err: error }, "Could not remove unused video variants"); }
+    }
+    try { await rm(directory, { recursive: true, force: true }); }
+    catch (error) { app.log.warn({ videoId: job.id, err: error }, "Temporary video files could not be fully removed"); }
+  }
+}
+
+let videoOptimizationWorkerRunning = false;
+async function runVideoOptimizationWorker() {
+  if (videoOptimizationWorkerRunning) return;
+  videoOptimizationWorkerRunning = true;
+  try {
+    const next = await db.query(
+      "WITH candidate AS (SELECT id FROM videos WHERE status<>'removed' AND optimization_attempts<3 AND (optimization_status='pending' OR (optimization_status='processing' AND optimization_started_at < now()-INTERVAL '30 minutes')) ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) UPDATE videos v SET optimization_status='processing',optimization_started_at=now(),optimization_attempts=optimization_attempts+1 FROM candidate WHERE v.id=candidate.id RETURNING v.id,v.storage_key,v.optimization_attempts"
+    );
+    const job = next.rows[0] as { id: string; storage_key: string; optimization_attempts: number } | undefined;
+    if (job) {
+      try {
+        await optimizeVideo(job);
+      } catch (error) {
+        app.log.warn({ videoId: job.id, attempt: job.optimization_attempts, err: error }, "Video optimization failed");
+        await db.query(
+          "UPDATE videos SET optimization_status=$2,optimization_started_at=NULL WHERE id=$1 AND status<>'removed'",
+          [job.id, job.optimization_attempts >= 3 ? "failed" : "pending"]
+        );
+      }
+    }
+  } catch (error) {
+    app.log.error({ err: error }, "Video optimization worker could not check its queue");
+  } finally {
+    videoOptimizationWorkerRunning = false;
+    const timer = setTimeout(() => { void runVideoOptimizationWorker(); }, 15_000);
+    timer.unref();
+  }
+}
+
 await app.listen({
   port: Number(env.PORT ?? 3000),
   host: "0.0.0.0"
 });
+void runVideoOptimizationWorker();

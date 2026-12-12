@@ -16,6 +16,7 @@ let membership = null;
 let activeView = "watch";
 let videoCatalog = [];
 let videoPreviewObserver = null;
+let videoNetworkCleanup = null;
 let coverPreviewObjectUrl = "";
 let coverPreviewToken = 0;
 let coverPreviewTimer = 0;
@@ -118,6 +119,7 @@ function showApp(nextProfile) {
   $("#welcomeHeading").textContent = "Welcome to Mabina Nation";
   $("#accountEmail").textContent = profile.email || "";
   $("#adminNav").classList.toggle("hidden", !["admin", "moderator"].includes(profile.role));
+  $("#publishedVideosPanel").classList.toggle("hidden", profile.role !== "admin");
   updateAccountStatus();
   renderUploadGate();
   switchView(activeView);
@@ -254,6 +256,31 @@ async function createVideoThumbnail(source, requestedTime = null, onDuration = n
     video.load();
     if (isBlob) URL.revokeObjectURL(sourceUrl);
   }
+}
+
+function watchVideoOptimization(videoId) {
+  const startedAt = Date.now();
+  const poll = async () => {
+    if (Date.now() - startedAt > 20 * 60 * 1000) return;
+    try {
+      const result = await request("/videos/" + encodeURIComponent(videoId) + "/optimization");
+      if (result.status === "ready") {
+        $("#uploadMessage").textContent = "Faster playback versions are ready. The player can now match video quality to viewers’ connections.";
+        return;
+      }
+      if (result.status === "failed") {
+        $("#uploadMessage").textContent = "The original video is available. Automatic playback optimization could not be completed.";
+        return;
+      }
+      if (result.status === "pending" || result.status === "processing" || result.status === "waiting_for_upload") {
+        $("#uploadMessage").textContent = "Upload received. Preparing faster playback versions in the background; you can keep using the site.";
+      }
+      window.setTimeout(poll, 15000);
+    } catch {
+      // The optimization worker also resumes from its saved queue after the next request or restart.
+    }
+  };
+  window.setTimeout(poll, 12000);
 }
 
 function formatPlaybackTime(seconds) {
@@ -629,6 +656,7 @@ function setPlayerIconButton(button, label, iconName) {
 
 async function playVideo(video) {
   try {
+    if (videoNetworkCleanup) { videoNetworkCleanup(); videoNetworkCleanup = null; }
     const stream = await request("/videos/" + encodeURIComponent(video.id) + "/stream");
     const area = $("#playerArea");
     area.replaceChildren();
@@ -644,7 +672,26 @@ async function playVideo(video) {
     player.playsInline = true;
     player.preload = "metadata";
     player.setAttribute("aria-label", video.title);
-    player.src = stream.url;
+    const sourceUrls = {
+      fast: stream.fastUrl || "",
+      balanced: stream.balancedUrl || "",
+      original: stream.url
+    };
+    const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    const chooseAutoQuality = () => {
+      const effectiveType = connection && connection.effectiveType;
+      const downlink = Number(connection && connection.downlink) || 0;
+      if (connection && connection.saveData || ["slow-2g", "2g"].includes(effectiveType) || effectiveType === "3g" && downlink < 1.5 || downlink > 0 && downlink < 1.25) {
+        if (sourceUrls.fast) return "fast";
+      }
+      if (effectiveType === "4g" && downlink >= 7) return "original";
+      return sourceUrls.balanced ? "balanced" : sourceUrls.fast ? "fast" : "original";
+    };
+    let selectedQuality = "auto";
+    let activeSourceName = chooseAutoQuality();
+    let activeSourceUrl = sourceUrls[activeSourceName] || stream.url;
+    let sourceSwitchId = 0;
+    player.src = activeSourceUrl;
 
     const togglePlayback = () => {
       if (player.paused) player.play().catch(() => setAppMessage("This video could not be started. Tap play to try again.", "warning"));
@@ -689,6 +736,23 @@ async function playVideo(video) {
       if (!player.muted && player.volume === 0) player.volume = 0.7;
       updateVolumeControls();
     }, "player-mute-button");
+    const qualitySelect = document.createElement("select");
+    qualitySelect.className = "player-quality-select";
+    qualitySelect.setAttribute("aria-label", "Playback quality");
+    const qualityOptions = [["auto", "Auto"], ["fast", "Fast · 480p"], ["balanced", "Balanced · 720p"], ["original", "Original"]];
+    qualityOptions.forEach(([value, label]) => {
+      if (value === "auto" || sourceUrls[value]) {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = label;
+        qualitySelect.appendChild(option);
+      }
+    });
+    qualitySelect.value = "auto";
+    const qualityGroup = document.createElement("div");
+    qualityGroup.className = "player-quality-group";
+    qualityGroup.appendChild(qualitySelect);
+
     const volume = document.createElement("input");
     volume.className = "player-volume";
     volume.type = "range";
@@ -711,7 +775,7 @@ async function playVideo(video) {
     const volumeGroup = document.createElement("div");
     volumeGroup.className = "player-volume-group";
     volumeGroup.append(muteButton, volume);
-    controlRow.append(playButton, timeGroup, volumeGroup, fullscreenButton);
+    controlRow.append(playButton, timeGroup, volumeGroup, qualityGroup, fullscreenButton);
     controls.append(seekRow, controlRow);
 
     const updatePlaybackControls = () => {
@@ -741,6 +805,52 @@ async function playVideo(video) {
     player.addEventListener("loadedmetadata", updatePlaybackControls);
     player.addEventListener("durationchange", updatePlaybackControls);
     player.addEventListener("volumechange", updateVolumeControls);
+    function switchPlaybackSource(name) {
+      const url = sourceUrls[name];
+      if (!url) return Promise.resolve();
+      if (url === activeSourceUrl) {
+        activeSourceName = name;
+        return Promise.resolve();
+      }
+      const restoreTime = Number.isFinite(player.currentTime) ? player.currentTime : 0;
+      const resume = !player.paused;
+      const switchId = ++sourceSwitchId;
+      return new Promise(resolve => {
+        const finish = () => {
+          if (switchId === sourceSwitchId) {
+            const duration = Number.isFinite(player.duration) ? player.duration : 0;
+            if (duration) player.currentTime = Math.min(restoreTime, Math.max(0, duration - 0.1));
+            if (resume) player.play().catch(() => {});
+          }
+          resolve();
+        };
+        player.addEventListener("loadedmetadata", finish, { once: true });
+        player.addEventListener("error", finish, { once: true });
+        player.pause();
+        activeSourceName = name;
+        activeSourceUrl = url;
+        player.src = url;
+        player.load();
+      });
+    }
+    qualitySelect.addEventListener("change", () => {
+      selectedQuality = qualitySelect.value;
+      void switchPlaybackSource(selectedQuality === "auto" ? chooseAutoQuality() : selectedQuality);
+    });
+    if (connection && typeof connection.addEventListener === "function") {
+      const adaptToNetwork = () => {
+        if (selectedQuality === "auto") void switchPlaybackSource(chooseAutoQuality());
+      };
+      connection.addEventListener("change", adaptToNetwork);
+      videoNetworkCleanup = () => connection.removeEventListener("change", adaptToNetwork);
+    }
+    player.addEventListener("waiting", () => {
+      if (selectedQuality !== "auto" || player.currentTime < 1) return;
+      const fallback = activeSourceName === "original"
+        ? (sourceUrls.balanced ? "balanced" : "fast")
+        : "fast";
+      if (sourceUrls[fallback] && fallback !== activeSourceName) void switchPlaybackSource(fallback);
+    });
     player.addEventListener("contextmenu", event => event.preventDefault());
     player.addEventListener("click", togglePlayback);
     seek.addEventListener("input", () => {
@@ -781,14 +891,21 @@ async function playVideo(video) {
       message.textContent = "";
       message.classList.remove("visible");
       try {
-        await downloadWatermarkedVideo(
-          player,
-          video.title,
-          "https://mabina-nation-cmos.onrender.com/",
-          button,
-          message,
-          quality
-        );
+        const restoreQuality = selectedQuality === "auto" ? chooseAutoQuality() : selectedQuality;
+        const downloadSource = quality === "highest" ? "original" : (sourceUrls.balanced ? "balanced" : "original");
+        await switchPlaybackSource(downloadSource);
+        try {
+          await downloadWatermarkedVideo(
+            player,
+            video.title,
+            "https://mabina-nation-cmos.onrender.com/",
+            button,
+            message,
+            quality
+          );
+        } finally {
+          await switchPlaybackSource(restoreQuality);
+        }
       } catch (error) {
         message.textContent = error.message === "mp4_download_unavailable"
           ? "This browser cannot create MP4 downloads. Try a current browser with MP4 recording support."
@@ -1151,8 +1268,9 @@ async function uploadVideo(event) {
     $("#uploadForm").reset();
     clearCoverPreview();
     $("#modelsWrap").replaceChildren();
-    message.textContent = "Upload received. Its thumbnail preview is saved; the video is private and waiting for moderator review.";
+    message.textContent = "Upload received. The video is private and waiting for moderator review. Faster playback versions are being prepared.";
     message.classList.add("visible");
+    watchVideoOptimization(signed.id);
     setAppMessage("Video submitted for moderator review.", "success");
   } catch (error) {
     message.textContent = error.message === "thumbnail_generation_failed"
@@ -1190,6 +1308,23 @@ async function decide(path, payload, successText) {
     await refreshProfile();
   } catch (error) { setAppMessage(friendlyError(error), "warning"); }
 }
+async function removePublishedVideo(row) {
+  const retrying = row.status === "removed";
+  const prompt = retrying
+    ? "Retry deleting the stored files for “" + row.title + "”?"
+    : "Permanently remove “" + row.title + "” and delete its video, cover photo, and consent-release files? Existing purchases will not be refunded automatically.";
+  if (!window.confirm(prompt)) return;
+  try {
+    const result = await request("/mod/videos/" + encodeURIComponent(row.id), { method: "DELETE" });
+    setAppMessage(result.cleanupPending
+      ? "The video is hidden. Stored-file cleanup is still pending; use Retry deletion in Published videos."
+      : "The video and its stored media were deleted from the site.", result.cleanupPending ? "warning" : "success");
+    await Promise.all([loadAdmin(), loadVideos()]);
+  } catch (error) {
+    setAppMessage(friendlyError(error), "warning");
+  }
+}
+
 async function loadAdmin() {
   if (!profile || !["admin", "moderator"].includes(profile.role)) return;
   const targets = [
@@ -1198,6 +1333,7 @@ async function loadAdmin() {
     ["contentQueue", "/mod/content-queue"],
     ["reportQueue", "/mod/reports"]
   ];
+  if (profile.role === "admin") targets.push(["publishedVideos", "/mod/published-videos"]);
   const results = await Promise.all(targets.map(async ([id, path]) => {
     try { return [id, await request(path), null]; }
     catch (error) { return [id, [], error]; }
@@ -1213,11 +1349,22 @@ async function loadAdmin() {
       continue;
     }
     if (!rows.length) {
-      emptyState(container, "Nothing waiting for review.");
+      emptyState(container, id === "publishedVideos" ? "No approved videos to manage." : "Nothing waiting for review.");
       continue;
     }
     rows.forEach(row => {
-      if (id === "ageQueue") {
+      if (id === "publishedVideos") {
+        const detail = row.status === "removed"
+          ? "Removed from the site · stored-file cleanup pending"
+          : "Approved · " + (row.optimization_status === "ready" ? "fast playback ready" : row.optimization_status === "processing" || row.optimization_status === "pending" ? "playback optimization in progress" : "original video available");
+        const item = queueItem(row.title, detail);
+        addDecisionButtons(item, [{
+          label: row.status === "removed" ? "Retry deletion" : "Delete video",
+          className: row.status === "removed" ? "secondary-button compact" : "danger-button compact",
+          run: () => removePublishedVideo(row)
+        }]);
+        container.appendChild(item);
+      } else if (id === "ageQueue") {
         const item = queueItem(row.email, "Reference: " + row.age_verification_ref);
         addDecisionButtons(item, [
           { label: "Mark checked", className: "primary-button compact", run: () => decide("/mod/users/" + row.id + "/age-decision", { verified: true }, "Age verification approved.") },

@@ -166,3 +166,12 @@ input[type=checkbox] { accent-color: var(--orange); }
   .member-bar { gap: 10px; }
   .member-bar .secondary-button { min-height: 38px; padding: 0 10px; font-size: 12px; }
 }
+.player-quality-group { flex: 0 0 auto; }
+.player-quality-select { max-width: 130px; min-height: 34px; padding: 0 25px 0 10px; border: 1px solid rgb(255 255 255 / 35%); border-radius: 7px; outline: none; background: rgb(255 255 255 / 12%); color: white; font: inherit; font-size: 12px; cursor: pointer; }
+.player-quality-select:focus-visible { outline: 2px solid white; outline-offset: 2px; }
+.player-quality-select option { background: #191c18; color: white; }
+.danger-button { min-height: 38px; padding: 0 13px; border: 1px solid #a82e20; border-radius: 8px; background: #a82e20; color: white; font: inherit; font-size: 13px; font-weight: 750; cursor: pointer; }
+.danger-button:hover { border-color: #7f2118; background: #7f2118; }
+@media (max-width: 560px) {
+  .player-quality-select { max-width: 88px; padding-left: 7px; font-size: 11px; }
+}

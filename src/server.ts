@@ -35,6 +35,19 @@ const storageReady = Boolean(
 );
 const storageOrigin = env.AWS_ENDPOINT_URL_S3 ? new URL(env.AWS_ENDPOINT_URL_S3).origin : "";
 const publicOrigin = env.PUBLIC_ORIGIN ?? "https://mabina-nation-cmos.onrender.com";
+const membershipPriceUgx = 10_000;
+const adminVideoPriceUgx = 20_000;
+const mtnMode = env.MTN_MODE === "production" ? "production" : "sandbox";
+const mtnBaseUrl = env.MTN_BASE_URL ?? (mtnMode === "production"
+  ? "https://momoapi.momo.africa"
+  : "https://sandbox.momodeveloper.mtn.com");
+const mtnTargetEnvironment = mtnMode === "production" ? "mtnuganda" : "sandbox";
+const mtnApiUser = env.MTN_API_USER ?? "";
+const mtnApiKey = env.MTN_API_KEY ?? "";
+const mtnSubscriptionKey = env.MTN_SUBSCRIPTION_KEY ?? "";
+const paymentsEnabled = Boolean(mtnApiUser && mtnApiKey && mtnSubscriptionKey);
+let cachedMtnToken = "";
+let cachedMtnTokenExpiresAt = 0;
 const s3 = storageReady ? new S3Client({
   region: env.AWS_REGION,
   endpoint: env.AWS_ENDPOINT_URL_S3,
@@ -75,6 +88,7 @@ type SessionUser = {
   role: string;
   age_status: string;
   creator_status: string;
+  membership_expires_at: string | null;
 };
 
 async function requireUser(req: FastifyRequest, reply: FastifyReply) {
@@ -86,11 +100,11 @@ async function requireUser(req: FastifyRequest, reply: FastifyReply) {
 
   const claims = req.user as SessionUser;
   const result = await db.query(
-    "SELECT role, age_status, creator_status, banned FROM users WHERE id = $1",
+    "SELECT role, age_status, creator_status, membership_expires_at, banned FROM users WHERE id = $1",
     [claims.id]
   );
   const user = result.rows[0] as
-    | { role: string; age_status: string; creator_status: string; banned: boolean }
+    | { role: string; age_status: string; creator_status: string; membership_expires_at: string | null; banned: boolean }
     | undefined;
 
   if (!user || user.banned) {
@@ -125,6 +139,177 @@ async function balance(client: pg.Pool | pg.PoolClient, userId: string) {
     [userId]
   );
   return Number(result.rows[0].balance);
+}
+
+function membershipIsActive(user: { role: string; membership_expires_at?: string | null }) {
+  return user.role === "admin" ||
+    Boolean(user.membership_expires_at && new Date(user.membership_expires_at).getTime() > Date.now());
+}
+
+function normalizeUgandaPhone(input: string) {
+  const compact = input.trim().replace(/[\s()-]/g, "").replace(/^\+/, "");
+  const msisdn = compact.startsWith("0") ? "256" + compact.slice(1) : compact;
+  if (!/^256[0-9]{9}$/.test(msisdn)) throw new Error("invalid_phone");
+  return msisdn;
+}
+
+async function getMtnAccessToken() {
+  if (!paymentsEnabled) throw new Error("payments_not_configured");
+  if (cachedMtnToken && cachedMtnTokenExpiresAt > Date.now() + 15_000) return cachedMtnToken;
+
+  const response = await fetch(mtnBaseUrl + "/collection/token", {
+    method: "POST",
+    headers: {
+      Authorization: "Basic " + Buffer.from(mtnApiUser + ":" + mtnApiKey).toString("base64"),
+      "Ocp-Apim-Subscription-Key": mtnSubscriptionKey,
+      "X-Target-Environment": mtnTargetEnvironment
+    }
+  });
+  if (!response.ok) throw new Error("mtn_auth_failed");
+  const result = await response.json() as { access_token?: string; expires_in?: number };
+  if (!result.access_token) throw new Error("mtn_auth_failed");
+  cachedMtnToken = result.access_token;
+  cachedMtnTokenExpiresAt = Date.now() + Math.max(30, Number(result.expires_in ?? 300) - 30) * 1000;
+  return cachedMtnToken;
+}
+
+async function requestMtnPayment(reference: string, amountUgx: number, phoneInput: string, message: string) {
+  const phone = normalizeUgandaPhone(phoneInput);
+  const accessToken = await getMtnAccessToken();
+  const response = await fetch(mtnBaseUrl + "/collection/v1_0/requesttopay", {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + accessToken,
+      "Ocp-Apim-Subscription-Key": mtnSubscriptionKey,
+      "X-Target-Environment": mtnTargetEnvironment,
+      "X-Reference-Id": reference,
+      "X-Callback-Url": publicOrigin + "/payments/mtn/callback",
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      amount: String(amountUgx),
+      currency: "UGX",
+      externalId: reference,
+      payer: { partyIdType: "MSISDN", partyId: phone },
+      payerMessage: message,
+      payeeNote: message
+    })
+  });
+  if (response.status !== 202 && !response.ok) throw new Error("mtn_request_failed");
+}
+
+async function createPendingPayment(
+  userId: string,
+  kind: "membership" | "video_purchase",
+  amountUgx: number,
+  phoneNumber: string,
+  videoId: string | null = null
+) {
+  const phone = normalizeUgandaPhone(phoneNumber);
+  const existing = await db.query(
+    "SELECT id FROM payments WHERE user_id=$1 AND payment_kind=$2 AND status='PENDING' AND video_id IS NOT DISTINCT FROM $3 ORDER BY created_at DESC LIMIT 1",
+    [userId, kind, videoId]
+  );
+  if (existing.rows[0]) return { paymentId: String(existing.rows[0].id), status: "PENDING" };
+
+  const id = randomUUID();
+  await db.query(
+    "INSERT INTO payments(id,user_id,amount_ugx,status,payment_kind,video_id,provider_reference) VALUES($1,$2,$3,'PENDING',$4,$5,$1)",
+    [id, userId, amountUgx, kind, videoId]
+  );
+  try {
+    await requestMtnPayment(id, amountUgx, phone, kind === "membership" ? "Mabina monthly membership" : "Mabina video purchase");
+  } catch (error) {
+    await db.query("UPDATE payments SET status='FAILED' WHERE id=$1 AND status='PENDING'", [id]);
+    throw error;
+  }
+  return { paymentId: id, status: "PENDING" };
+}
+
+async function getMtnPaymentStatus(reference: string) {
+  const accessToken = await getMtnAccessToken();
+  const response = await fetch(
+    mtnBaseUrl + "/collection/v1_0/requesttopay/" + encodeURIComponent(reference),
+    {
+      headers: {
+        Authorization: "Bearer " + accessToken,
+        "Ocp-Apim-Subscription-Key": mtnSubscriptionKey,
+        "X-Target-Environment": mtnTargetEnvironment
+      }
+    }
+  );
+  if (!response.ok) throw new Error("mtn_status_unavailable");
+  return await response.json() as { status?: string };
+}
+
+async function applyMtnPaymentStatus(paymentId: string, providerStatus: string) {
+  const status = providerStatus.toUpperCase();
+  if (status !== "SUCCESSFUL" && status !== "FAILED") return;
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await client.query(
+      "SELECT id,user_id,amount_ugx,status,payment_kind,video_id FROM payments WHERE id=$1 FOR UPDATE",
+      [paymentId]
+    );
+    const payment = result.rows[0] as
+      | { id: string; user_id: string; amount_ugx: string | number; status: string; payment_kind: string; video_id: string | null }
+      | undefined;
+    if (!payment || payment.status !== "PENDING") {
+      await client.query("COMMIT");
+      return;
+    }
+    if (status === "FAILED") {
+      await client.query("UPDATE payments SET status='FAILED' WHERE id=$1", [paymentId]);
+      await client.query("COMMIT");
+      return;
+    }
+
+    const amount = Number(payment.amount_ugx);
+    await client.query("UPDATE payments SET status='SUCCESSFUL',completed_at=now() WHERE id=$1", [paymentId]);
+    await client.query(
+      "INSERT INTO ledger(user_id,amount_ugx,kind,ref,idempotency_key) VALUES($1,$2,'topup',$3,$4)",
+      [payment.user_id, amount, paymentId, "mtn-receipt:" + paymentId]
+    );
+
+    if (payment.payment_kind === "membership") {
+      await client.query(
+        "INSERT INTO ledger(user_id,amount_ugx,kind,ref,idempotency_key) VALUES($1,$2,'membership_fee',$3,$4)",
+        [payment.user_id, -amount, paymentId, "membership-fee:" + paymentId]
+      );
+      await client.query(
+        "UPDATE users SET membership_expires_at=GREATEST(COALESCE(membership_expires_at,now()),now()) + INTERVAL '30 days' WHERE id=$1",
+        [payment.user_id]
+      );
+    } else if (payment.payment_kind === "video_purchase" && payment.video_id) {
+      const videoResult = await client.query(
+        "SELECT v.creator_id,u.role AS creator_role FROM videos v JOIN users u ON u.id=v.creator_id WHERE v.id=$1 AND v.status='approved' FOR UPDATE OF v",
+        [payment.video_id]
+      );
+      const video = videoResult.rows[0] as { creator_id: string; creator_role: string } | undefined;
+      if (!video) throw new Error("video_unavailable");
+      await client.query(
+        "INSERT INTO ledger(user_id,amount_ugx,kind,ref,idempotency_key) VALUES($1,$2,'video_purchase',$3,$4)",
+        [payment.user_id, -amount, payment.video_id, "video-charge:" + paymentId]
+      );
+      const entitlement = await client.query(
+        "INSERT INTO entitlements(user_id,video_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING video_id",
+        [payment.user_id, payment.video_id]
+      );
+      if (entitlement.rows[0] && video.creator_role !== "admin" && video.creator_id !== payment.user_id) {
+        await client.query(
+          "INSERT INTO ledger(user_id,amount_ugx,kind,ref,idempotency_key) VALUES($1,$2,'creator_payout',$3,$4)",
+          [video.creator_id, amount, payment.video_id, "creator-earning:" + paymentId]
+        );
+      }
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 const credentials = z.object({
@@ -191,11 +376,12 @@ app.post("/auth/login", {
 app.get("/auth/me", { preHandler: requireUser }, async (req, reply) => {
   const user = req.user as SessionUser;
   const result = await db.query(
-    "SELECT id,email,role,age_status,creator_status,created_at FROM users WHERE id=$1",
+    "SELECT id,email,role,age_status,creator_status,membership_expires_at,created_at FROM users WHERE id=$1",
     [user.id]
   );
   if (!result.rows[0]) return reply.code(404).send({ error: "not_found" });
-  return reply.send(result.rows[0]);
+  const member = result.rows[0] as { role: string; membership_expires_at: string | null };
+  return reply.send({ ...result.rows[0], membership_active: membershipIsActive(member) });
 });
 
 app.post("/account/age-verification", { preHandler: requireUser }, async (req, reply) => {
@@ -228,6 +414,78 @@ app.post("/creator/apply", { preHandler: requireUser }, async (req, reply) => {
   return reply.code(202).send({ ok: true, status: "pending" });
 });
 
+app.get("/pricing", async () => ({
+  membership_monthly_ugx: membershipPriceUgx,
+  admin_video_ugx: adminVideoPriceUgx,
+  payments_enabled: paymentsEnabled
+}));
+
+app.get("/membership", { preHandler: requireUser }, async (req) => {
+  const user = req.user as SessionUser;
+  return {
+    active: membershipIsActive(user),
+    expires_at: user.membership_expires_at,
+    monthly_price_ugx: membershipPriceUgx,
+    payments_enabled: paymentsEnabled
+  };
+});
+
+app.post("/membership/checkout", { preHandler: requireUser }, async (req, reply) => {
+  const user = req.user as SessionUser;
+  if (user.role === "admin") return reply.send({ active: true, exempt: true });
+  if (!paymentsEnabled) return reply.code(503).send({ error: "payments_not_configured" });
+  const parsed = z.object({ phoneNumber: z.string().trim().min(9).max(20) }).strict().safeParse(req.body);
+  if (!parsed.success) return reply.code(400).send({ error: "invalid_input" });
+  try {
+    return reply.code(202).send(await createPendingPayment(user.id, "membership", membershipPriceUgx, parsed.data.phoneNumber));
+  } catch (error) {
+    if ((error as Error).message === "invalid_phone") return reply.code(400).send({ error: "invalid_phone" });
+    return reply.code(502).send({ error: "payment_provider_unavailable" });
+  }
+});
+
+app.get("/payments/:id/status", { preHandler: requireUser }, async (req, reply) => {
+  const user = req.user as SessionUser;
+  const id = z.string().uuid().safeParse((req.params as { id?: string }).id);
+  if (!id.success) return reply.code(404).send({ error: "not_found" });
+  const result = await db.query(
+    "SELECT id,user_id,status,payment_kind,video_id,provider_reference FROM payments WHERE id=$1 AND user_id=$2",
+    [id.data, user.id]
+  );
+  const payment = result.rows[0] as
+    | { id: string; user_id: string; status: string; payment_kind: string; video_id: string | null; provider_reference: string }
+    | undefined;
+  if (!payment) return reply.code(404).send({ error: "not_found" });
+  if (payment.status === "PENDING") {
+    try {
+      const provider = await getMtnPaymentStatus(payment.provider_reference);
+      await applyMtnPaymentStatus(payment.id, provider.status ?? "PENDING");
+    } catch {
+      return reply.send({ id: payment.id, status: "PENDING", payment_kind: payment.payment_kind, video_id: payment.video_id });
+    }
+  }
+  const latest = await db.query("SELECT status FROM payments WHERE id=$1", [payment.id]);
+  return reply.send({ id: payment.id, status: latest.rows[0]?.status ?? payment.status, payment_kind: payment.payment_kind, video_id: payment.video_id });
+});
+
+app.post("/payments/mtn/callback", async (req, reply) => {
+  const parsed = z.object({
+    externalId: z.string().uuid().optional(),
+    referenceId: z.string().uuid().optional()
+  }).passthrough().safeParse(req.body);
+  const id = parsed.success ? parsed.data.externalId ?? parsed.data.referenceId : undefined;
+  if (!id) return reply.code(202).send({ ok: true });
+  const payment = await db.query("SELECT id,provider_reference FROM payments WHERE id=$1", [id]);
+  if (!payment.rows[0]) return reply.code(202).send({ ok: true });
+  try {
+    const provider = await getMtnPaymentStatus(String(payment.rows[0].provider_reference));
+    await applyMtnPaymentStatus(id, provider.status ?? "PENDING");
+  } catch {
+    // The signed-in user's status endpoint will retry the authoritative status check.
+  }
+  return reply.code(202).send({ ok: true });
+});
+
 app.get("/wallet", { preHandler: requireUser }, async (req) => {
   const user = req.user as SessionUser;
   return { balance_ugx: await balance(db, user.id) };
@@ -240,7 +498,7 @@ app.post("/wallet/topup", { preHandler: requireUser }, async (_req, reply) => {
 app.get("/videos", { preHandler: requireUser }, async (req) => {
   const user = req.user as SessionUser;
   const result = await db.query(
-    "SELECT v.id,v.title,v.price_ugx,v.created_at,EXISTS(SELECT 1 FROM entitlements e WHERE e.video_id=v.id AND e.user_id=$1) AS purchased FROM videos v WHERE v.status='approved' ORDER BY v.created_at DESC LIMIT 50",
+    "SELECT v.id,v.title,v.price_ugx,v.created_at,(creator.role='admin') AS is_admin_video,(EXISTS(SELECT 1 FROM entitlements e WHERE e.video_id=v.id AND e.user_id=$1) OR v.creator_id=$1) AS purchased FROM videos v JOIN users creator ON creator.id=v.creator_id WHERE v.status='approved' ORDER BY v.created_at DESC LIMIT 50",
     [user.id]
   );
   return result.rows;
@@ -258,14 +516,12 @@ const uploadSchema = z.object({
     idVerificationRef: z.string().trim().min(3).max(250),
     releaseFileType: z.enum(["application/pdf", "image/jpeg", "image/png"]),
     releaseFileSize: z.number().int().positive().max(10 * 1024 * 1024)
-  }).strict()).min(1).max(20)
+  }).strict()).min(0).max(20)
 }).strict();
 
 app.post("/videos", { preHandler: requireUser }, async (req, reply) => {
   const user = req.user as SessionUser;
-  if (user.role !== "creator" || user.age_status !== "verified" || user.creator_status !== "verified") {
-    return reply.code(403).send({ error: "creator_verification_required" });
-  }
+  if (!membershipIsActive(user)) return reply.code(403).send({ error: "membership_required" });
   if (!storageReady || !s3) return reply.code(503).send({ error: "storage_not_configured" });
 
   const parsed = uploadSchema.safeParse(req.body);
@@ -312,20 +568,21 @@ app.post("/videos", { preHandler: requireUser }, async (req, reply) => {
   try {
     await client.query("BEGIN");
     const current = await client.query(
-      "SELECT role,age_status,creator_status FROM users WHERE id=$1 FOR UPDATE",
+      "SELECT role,membership_expires_at,banned FROM users WHERE id=$1 FOR UPDATE",
       [user.id]
     );
     const state = current.rows[0] as
-      | { role: string; age_status: string; creator_status: string }
+      | { role: string; membership_expires_at: string | null; banned: boolean }
       | undefined;
-    if (!state || state.role !== "creator" || state.age_status !== "verified" || state.creator_status !== "verified") {
+    if (!state || state.banned || !membershipIsActive(state)) {
       await client.query("ROLLBACK");
-      return reply.code(403).send({ error: "creator_verification_required" });
+      return reply.code(403).send({ error: "membership_required" });
     }
 
+    const priceUgx = state.role === "admin" ? adminVideoPriceUgx : parsed.data.priceUgx;
     const result = await client.query(
       "INSERT INTO videos(creator_id,title,price_ugx,storage_key,status) VALUES($1,$2,$3,$4,'quarantined') RETURNING id",
-      [user.id, parsed.data.title, parsed.data.priceUgx, key]
+      [user.id, parsed.data.title, priceUgx, key]
     );
     videoId = String(result.rows[0].id);
     for (const [index, model] of parsed.data.models.entries()) {
@@ -387,7 +644,6 @@ app.post("/videos/:id/complete", { preHandler: requireUser }, async (req, reply)
     "SELECT consent_doc_key FROM model_releases WHERE video_id=$1",
     [id.data]
   );
-  if (!releases.rows.length) return reply.code(400).send({ error: "release_document_missing" });
   for (const release of releases.rows as Array<{ consent_doc_key: string }>) {
     try {
       const document = await s3.send(new HeadObjectCommand({
@@ -418,53 +674,39 @@ app.post("/videos/:id/complete", { preHandler: requireUser }, async (req, reply)
 app.post("/videos/:id/purchase", { preHandler: requireUser }, async (req, reply) => {
   const user = req.user as SessionUser;
   const id = z.string().uuid().safeParse((req.params as { id?: string }).id);
+  const parsed = z.object({ phoneNumber: z.string().trim().min(9).max(20).optional() }).strict().safeParse(req.body ?? {});
   if (!id.success) return reply.code(404).send({ error: "not_found" });
+  if (!parsed.success) return reply.code(400).send({ error: "invalid_input" });
+  if (!membershipIsActive(user)) return reply.code(403).send({ error: "membership_required" });
 
-  const client = await db.connect();
+  const video = await db.query(
+    "SELECT creator_id,price_ugx FROM videos WHERE id=$1 AND status='approved'",
+    [id.data]
+  );
+  const row = video.rows[0] as { creator_id: string; price_ugx: number } | undefined;
+  if (!row) return reply.code(404).send({ error: "not_found" });
+  if (row.creator_id === user.id) return reply.code(409).send({ error: "cannot_buy_own_video" });
+
+  const existing = await db.query(
+    "SELECT 1 FROM entitlements WHERE user_id=$1 AND video_id=$2",
+    [user.id, id.data]
+  );
+  if (existing.rows[0]) return reply.send({ ok: true, alreadyOwned: true });
+  const amount = Number(row.price_ugx);
+  if (amount === 0) {
+    await db.query(
+      "INSERT INTO entitlements(user_id,video_id) VALUES($1,$2) ON CONFLICT DO NOTHING",
+      [user.id, id.data]
+    );
+    return reply.send({ ok: true, alreadyOwned: false });
+  }
+  if (!paymentsEnabled) return reply.code(503).send({ error: "payments_not_configured" });
+  if (!parsed.data.phoneNumber) return reply.code(400).send({ error: "invalid_input" });
   try {
-    await client.query("BEGIN");
-    await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [user.id]);
-
-    const video = await client.query(
-      "SELECT price_ugx FROM videos WHERE id=$1 AND status='approved'",
-      [id.data]
-    );
-    if (!video.rows[0]) {
-      await client.query("ROLLBACK");
-      return reply.code(404).send({ error: "not_found" });
-    }
-
-    const existing = await client.query(
-      "SELECT 1 FROM entitlements WHERE user_id=$1 AND video_id=$2",
-      [user.id, id.data]
-    );
-    if (existing.rows[0]) {
-      await client.query("COMMIT");
-      return reply.send({ ok: true, alreadyOwned: true });
-    }
-
-    const price = Number(video.rows[0].price_ugx);
-    if ((await balance(client, user.id)) < price) {
-      await client.query("ROLLBACK");
-      return reply.code(402).send({ error: "insufficient_funds" });
-    }
-
-    await client.query(
-      "INSERT INTO ledger(user_id,amount_ugx,kind,ref,idempotency_key) VALUES($1,$2,'video_purchase',$3,$4)",
-      [user.id, -price, id.data, "video-purchase:" + user.id + ":" + id.data]
-    );
-    await client.query(
-      "INSERT INTO entitlements(user_id,video_id) VALUES($1,$2)",
-      [user.id, id.data]
-    );
-    await client.query("COMMIT");
-    await audit(user.id, "video_purchased", id.data, { amountUgx: price });
-    return reply.send({ ok: true });
+    return reply.code(202).send(await createPendingPayment(user.id, "video_purchase", amount, parsed.data.phoneNumber, id.data));
   } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
+    if ((error as Error).message === "invalid_phone") return reply.code(400).send({ error: "invalid_phone" });
+    return reply.code(502).send({ error: "payment_provider_unavailable" });
   }
 });
 
@@ -472,11 +714,11 @@ app.get("/videos/:id/stream", { preHandler: requireUser }, async (req, reply) =>
   const user = req.user as SessionUser;
   const id = z.string().uuid().safeParse((req.params as { id?: string }).id);
   if (!id.success) return reply.code(404).send({ error: "not_found" });
-  if (user.age_status !== "verified") return reply.code(403).send({ error: "age_verification_required" });
+  if (!membershipIsActive(user)) return reply.code(403).send({ error: "membership_required" });
   if (!storageReady || !s3) return reply.code(503).send({ error: "storage_not_configured" });
 
   const result = await db.query(
-    "SELECT v.storage_key FROM videos v JOIN entitlements e ON e.video_id=v.id WHERE v.id=$1 AND e.user_id=$2 AND v.status='approved'",
+    "SELECT v.storage_key FROM videos v WHERE v.id=$1 AND v.status='approved' AND (v.creator_id=$2 OR EXISTS(SELECT 1 FROM entitlements e WHERE e.video_id=v.id AND e.user_id=$2))",
     [id.data, user.id]
   );
   const video = result.rows[0] as { storage_key: string } | undefined;
@@ -706,7 +948,7 @@ app.post("/mod/videos/:id/decision", { preHandler: moderators }, async (req, rep
     | { storage_key: string; model_count: number; all_models_verified: boolean }
     | undefined;
   if (!row) return reply.code(404).send({ error: "not_found" });
-  if (parsed.data.approve && (!row.model_count || !row.all_models_verified)) {
+  if (parsed.data.approve && row.model_count > 0 && !row.all_models_verified) {
     return reply.code(409).send({ error: "model_verification_incomplete" });
   }
   if (parsed.data.approve) {

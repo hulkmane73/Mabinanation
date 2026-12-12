@@ -10,11 +10,16 @@ CREATE TABLE IF NOT EXISTS users (
   banned BOOLEAN NOT NULL DEFAULT FALSE,
   age_verification_ref TEXT,
   membership_expires_at TIMESTAMPTZ,
+  trial_expires_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 ALTER TABLE users ADD COLUMN IF NOT EXISTS age_verification_ref TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS membership_expires_at TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS trial_expires_at TIMESTAMPTZ;
+UPDATE users
+SET trial_expires_at = created_at + INTERVAL '20 days'
+WHERE trial_expires_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS ledger (
   id BIGSERIAL PRIMARY KEY,

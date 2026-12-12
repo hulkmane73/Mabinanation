@@ -1,7 +1,7 @@
 "use strict";
 
-const $ = (selector, root) => (root || document).querySelector(selector);
-const $$ = (selector, root) => Array.from((root || document).querySelectorAll(selector));
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 const API_BASE = "";
 const authPanel = $("#authPanel");
 const appShell = $("#appShell");
@@ -12,7 +12,10 @@ const passwordInput = $("#password");
 const submitButton = $("#submitButton");
 let mode = "login";
 let profile = null;
+let membership = null;
 let activeView = "watch";
+let videoCatalog = [];
+let pendingPayment = null;
 
 $("#year").textContent = String(new Date().getFullYear());
 
@@ -25,26 +28,39 @@ function setAppMessage(text, kind) {
   el.textContent = text || "";
   el.className = "notice" + (text ? " visible" : "") + (kind ? " " + kind : "");
 }
+function setWalletMessage(text, kind) {
+  const el = $("#walletMessage");
+  el.textContent = text || "";
+  el.classList.toggle("visible", Boolean(text));
+  el.dataset.kind = kind || "";
+}
 function friendlyError(error) {
   const code = error && error.message;
   if (code === "email_in_use") return "That email already has an account. Log in instead.";
   if (code === "invalid_credentials") return "The email or password is incorrect.";
   if (code === "invalid_input") return "Check the form and try again.";
+  if (code === "invalid_phone") return "Enter a valid MTN Uganda number, such as 077… or +256… .";
   if (code === "account_disabled") return "This account is unavailable. Contact the site team.";
-  if (code === "insufficient_funds") return "Your wallet does not have enough funds. MTN top-ups are not active yet.";
-  if (code === "age_verification_required") return "Age verification must be reviewed before you can watch this video.";
-  if (code === "creator_verification_required") return "Your age and creator applications must be approved before uploading.";
-  if (code === "storage_not_configured") return "Private video storage is still being connected. Please try again later.";
-  if (code === "model_verification_incomplete") return "Verify every person's adult status before approving this video.";
-  if (code === "payments_not_configured") return "MTN MoMo top-ups are not configured yet.";
+  if (code === "membership_required") return "An active UGX 10,000 monthly membership is required. Open Membership & wallet to activate it.";
+  if (code === "insufficient_funds") return "Your wallet does not have enough funds.";
+  if (code === "creator_verification_required") return "Creator verification is required for this action.";
+  if (code === "storage_not_configured") return "Private video storage is not available yet. Please try again later.";
+  if (code === "model_verification_incomplete") return "Verify each person shown as an adult before approving this video.";
+  if (code === "payments_not_configured") return "MTN MoMo checkout is not configured yet. No payment was taken.";
+  if (code === "payment_provider_unavailable") return "MTN checkout could not start. Please try again later.";
+  if (code === "cannot_buy_own_video") return "You can preview your own approved video from its Watch button.";
+  if (code === "purchase_required") return "Buy this video before watching it.";
+  if (code === "video_unavailable") return "This video is not available right now.";
   return "The request could not be completed. Please try again.";
 }
-async function request(path, options) {
+async function request(path, options = {}) {
   const token = sessionStorage.getItem("mn_token");
-  const headers = Object.assign({}, options && options.headers || {});
+  const headers = Object.assign({}, options.headers || {});
   if (token) headers.Authorization = "Bearer " + token;
-  if (options && options.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
-  const response = await fetch(API_BASE + path, Object.assign({}, options || {}, { headers }));
+  if (options.body && !(options.body instanceof FormData) && !headers["Content-Type"]) {
+    headers["Content-Type"] = "application/json";
+  }
+  const response = await fetch(API_BASE + path, Object.assign({}, options, { headers }));
   let data = {};
   try { data = await response.json(); } catch {}
   if (!response.ok) {
@@ -62,16 +78,32 @@ function setMode(nextMode) {
   $("#loginTab").setAttribute("aria-selected", String(!registering));
   $("#registerTab").setAttribute("aria-selected", String(registering));
   $("#authHeading").textContent = registering ? "Create your account" : "Welcome back";
-  $("#authHint").textContent = registering ? "Join Mabina Nation with your email address." : "Log in to continue to Mabina Nation.";
-  $("#passwordHint").textContent = registering ? "Use at least 10 characters. Keep it private." : "Use the password you chose when you registered.";
+  $("#authHint").textContent = registering
+    ? "Create your sign-in, then activate the UGX 10,000 membership every 30 days to upload and watch."
+    : "Log in to continue to Mabina Nation.";
+  $("#passwordHint").textContent = registering
+    ? "Use at least 10 characters. Keep it private."
+    : "Use the password you chose when you registered.";
   passwordInput.autocomplete = registering ? "new-password" : "current-password";
   submitButton.textContent = registering ? "Create account" : "Log in";
   setAuthMessage("");
 }
 function showAuth() {
   profile = null;
+  membership = null;
   appShell.classList.add("hidden");
   authPanel.classList.remove("hidden");
+}
+function updateAccountStatus() {
+  const status = $("#accountStatus");
+  if (!profile) return;
+  const label = profile.role === "admin"
+    ? "Site admin"
+    : (profile.membership_active ? "Membership active" : "Membership inactive");
+  const expiry = profile.membership_expires_at
+    ? " · renew by " + new Intl.DateTimeFormat("en-UG", { dateStyle: "medium" }).format(new Date(profile.membership_expires_at))
+    : "";
+  status.textContent = label + expiry + " · " + profile.email;
 }
 function showApp(nextProfile) {
   profile = nextProfile;
@@ -79,13 +111,13 @@ function showApp(nextProfile) {
   appShell.classList.remove("hidden");
   $("#welcomeHeading").textContent = "Welcome to Mabina Nation";
   $("#accountEmail").textContent = profile.email || "";
-  $("#accountStatus").textContent = "Account: " + profile.age_status + " · Creator: " + profile.creator_status;
   $("#adminNav").classList.toggle("hidden", !["admin", "moderator"].includes(profile.role));
+  updateAccountStatus();
   renderUploadGate();
   switchView(activeView);
 }
 function switchView(name) {
-  if (name === "admin" && !profile) return;
+  if (!profile) return;
   if (name === "admin" && !["admin", "moderator"].includes(profile.role)) return;
   activeView = name;
   $$(".nav-button").forEach(button => button.classList.toggle("active", button.dataset.view === name));
@@ -118,14 +150,20 @@ async function authenticate(event) {
 async function restoreSession() {
   const token = sessionStorage.getItem("mn_token");
   if (!token) return showAuth();
-  try { showApp(await request("/auth/me")); }
-  catch (error) {
+  try {
+    showApp(await request("/auth/me"));
+    const rawPending = sessionStorage.getItem("mn_pending_payment");
+    if (rawPending) {
+      try { pendingPayment = JSON.parse(rawPending); renderPendingPayment(); }
+      catch { sessionStorage.removeItem("mn_pending_payment"); }
+    }
+  } catch (error) {
     if ([401, 403, 404].includes(error.status)) {
       sessionStorage.removeItem("mn_token");
       showAuth();
     } else {
-      setAuthMessage("Your account service is temporarily unavailable. Refresh to try again.");
       showAuth();
+      setAuthMessage("Your account service is temporarily unavailable. Refresh to try again.");
     }
   }
 }
@@ -146,54 +184,57 @@ function emptyState(container, text) {
   p.textContent = text;
   container.replaceChildren(p);
 }
+function membershipIsActive() {
+  return Boolean(profile && (profile.role === "admin" || profile.membership_active));
+}
 async function loadVideos() {
   const list = $("#videoList");
+  if (!profile) return;
   emptyState(list, "Loading stories…");
   try {
-    const videos = await request("/videos");
-    if (!videos.length) return emptyState(list, "No approved videos yet. Check back soon.");
+    videoCatalog = await request("/videos");
+    if (!videoCatalog.length) return emptyState(list, "No approved videos yet. Sign in later to see new uploads after review.");
     list.replaceChildren();
-    videos.forEach(video => {
+    videoCatalog.forEach(video => {
       const card = document.createElement("article");
       card.className = "video-card";
       const heading = document.createElement("h3");
       heading.textContent = video.title;
-      const price = document.createElement("p");
-      price.className = "muted";
-      price.textContent = formatUgx(video.price_ugx);
+      const details = document.createElement("p");
+      details.className = "muted";
+      const creatorLabel = video.is_admin_video ? "Mabina Nation video" : "Community creator";
+      details.textContent = creatorLabel + " · " + (Number(video.price_ugx) === 0 ? "Free" : formatUgx(video.price_ugx));
       const actions = document.createElement("div");
       actions.className = "button-row";
-      const watch = makeButton(video.purchased ? "Watch" : (Number(video.price_ugx) === 0 ? "Get access" : "Buy video"), "primary-button compact", () => openVideo(video));
-      watch.disabled = profile.age_status !== "verified";
+      let label;
+      if (!membershipIsActive()) label = "Membership required";
+      else if (video.purchased) label = "Watch";
+      else if (Number(video.price_ugx) === 0) label = "Get access";
+      else label = membership && membership.payments_enabled ? "Buy video" : "Checkout unavailable";
+      const watch = makeButton(label, "primary-button compact", () => openVideo(video));
+      if (!membershipIsActive() || (!video.purchased && Number(video.price_ugx) > 0 && membership && !membership.payments_enabled)) {
+        watch.classList.add("disabled-button");
+      }
       actions.appendChild(watch);
       const report = makeButton("Report", "text-button", async () => {
         const reason = window.prompt("Tell the moderation team why you are reporting this video.");
         if (!reason || !reason.trim()) return;
         try {
           await request("/reports", { method: "POST", body: JSON.stringify({ videoId: video.id, reason: reason.trim() }) });
-          setAppMessage("Your report was sent. The video has been placed back in review.", "success");
-          loadVideos();
+          setAppMessage("Your report was sent to the moderation team.", "success");
+          await loadVideos();
         } catch (error) { setAppMessage(friendlyError(error), "warning"); }
       });
       actions.appendChild(report);
-      card.append(heading, price, actions);
+      card.append(heading, details, actions);
       list.appendChild(card);
     });
   } catch (error) {
     emptyState(list, friendlyError(error));
   }
 }
-async function openVideo(video) {
-  if (profile.age_status !== "verified") {
-    setAppMessage("Submit an age-verification reference under Upload and wait for moderator review before watching.", "warning");
-    return;
-  }
+async function playVideo(video) {
   try {
-    if (!video.purchased) {
-      await request("/videos/" + encodeURIComponent(video.id) + "/purchase", { method: "POST", body: "{}" });
-      video.purchased = true;
-      loadWallet();
-    }
     const stream = await request("/videos/" + encodeURIComponent(video.id) + "/stream");
     const area = $("#playerArea");
     area.replaceChildren();
@@ -207,70 +248,227 @@ async function openVideo(video) {
     area.append(title, player);
     area.classList.remove("hidden");
     area.scrollIntoView({ behavior: "smooth", block: "start" });
-    await loadVideos();
   } catch (error) {
     setAppMessage(friendlyError(error), "warning");
+    if (error.message === "membership_required") switchView("wallet");
   }
 }
-async function loadWallet() {
+async function openVideo(video) {
+  if (!membershipIsActive()) {
+    setAppMessage("Activate the UGX 10,000 monthly membership before watching videos.", "warning");
+    switchView("wallet");
+    return;
+  }
+  if (video.purchased) return playVideo(video);
+  const price = Number(video.price_ugx);
+  if (price > 0) {
+    if (!membership || !membership.payments_enabled) {
+      setAppMessage("MTN checkout is not configured yet, so no video charge can be made.", "warning");
+      switchView("wallet");
+      return;
+    }
+    const phoneNumber = window.prompt("Enter the MTN Uganda number to charge for " + formatUgx(price) + ". Use 07… or +256… .");
+    if (!phoneNumber) return;
+    try {
+      const result = await request("/videos/" + encodeURIComponent(video.id) + "/purchase", {
+        method: "POST",
+        body: JSON.stringify({ phoneNumber: phoneNumber.trim() })
+      });
+      if (result.alreadyOwned) {
+        video.purchased = true;
+        return playVideo(video);
+      }
+      if (result.paymentId) {
+        savePendingPayment({
+          id: result.paymentId,
+          kind: "video_purchase",
+          videoId: video.id,
+          title: video.title,
+          amount: price
+        });
+        setWalletMessage("Approve the payment request on your phone, then check its status here.");
+        switchView("wallet");
+        return;
+      }
+      video.purchased = true;
+      return playVideo(video);
+    } catch (error) {
+      setAppMessage(friendlyError(error), "warning");
+      if (error.message === "payments_not_configured") switchView("wallet");
+    }
+    return;
+  }
   try {
-    const data = await request("/wallet");
-    $("#walletBalance").textContent = formatUgx(data.balance_ugx);
+    await request("/videos/" + encodeURIComponent(video.id) + "/purchase", {
+      method: "POST",
+      body: JSON.stringify({})
+    });
+    video.purchased = true;
+    await playVideo(video);
+    await loadVideos();
   } catch (error) { setAppMessage(friendlyError(error), "warning"); }
 }
-function renderUploadGate() {
-  const gate = $("#uploadGate");
-  const ageForm = $("#ageFormWrap");
-  const creatorForm = $("#creatorFormWrap");
-  const uploadForm = $("#uploadForm");
-  gate.replaceChildren();
-  ageForm.classList.add("hidden");
-  creatorForm.classList.add("hidden");
-  uploadForm.classList.add("hidden");
-  const p = document.createElement("p");
-  p.className = "status-copy";
-  if (profile.age_status !== "verified") {
-    p.textContent = "Age status: " + profile.age_status + ". Submit a verification reference below; it will be checked by a moderator.";
-    gate.appendChild(p);
-    ageForm.classList.remove("hidden");
+async function loadWallet() {
+  if (!profile) return;
+  try {
+    const [wallet, member] = await Promise.all([request("/wallet"), request("/membership")]);
+    membership = member;
+    profile.membership_active = member.active;
+    profile.membership_expires_at = member.expires_at;
+    $("#walletBalance").textContent = formatUgx(wallet.balance_ugx);
+    $("#membershipPrice").textContent = formatUgx(member.monthly_price_ugx) + " / 30 days";
+    $("#membershipStatus").textContent = member.active
+      ? (profile.role === "admin" ? "Site admin membership is included." : "Your membership is active.")
+      : "Membership inactive. Activate it to upload or watch videos.";
+    const notice = $("#paymentNotice");
+    notice.classList.toggle("hidden", Boolean(member.payments_enabled));
+    const button = $("#membershipButton");
+    button.disabled = profile.role !== "admin" && !member.payments_enabled;
+    button.textContent = profile.role === "admin"
+      ? "Membership included for site admin"
+      : (member.payments_enabled ? (member.active ? "Renew membership · " + formatUgx(member.monthly_price_ugx) : "Activate membership · " + formatUgx(member.monthly_price_ugx)) : "Checkout unavailable");
+    updateAccountStatus();
+    renderUploadGate();
+    renderPendingPayment();
+    if (activeView === "watch") await loadVideos();
+  } catch (error) {
+    setWalletMessage(friendlyError(error), "warning");
+  }
+}
+function savePendingPayment(data) {
+  pendingPayment = data;
+  sessionStorage.setItem("mn_pending_payment", JSON.stringify(data));
+  renderPendingPayment();
+}
+function renderPendingPayment() {
+  const panel = $("#pendingPayment");
+  if (!pendingPayment) {
+    panel.classList.add("hidden");
     return;
   }
-  if (profile.creator_status !== "verified" || profile.role !== "creator") {
-    p.textContent = "Your age is verified. Creator status: " + profile.creator_status + ".";
-    gate.appendChild(p);
-    creatorForm.classList.remove("hidden");
-    $("#creatorApplyButton").disabled = profile.creator_status === "pending";
-    $("#creatorApplyButton").textContent = profile.creator_status === "pending" ? "Application awaiting review" : "Apply as a creator";
+  const item = pendingPayment;
+  $("#pendingPaymentText").textContent = item.kind === "membership"
+    ? "UGX 10,000 monthly membership · approve the MTN request on your phone."
+    : formatUgx(item.amount) + " for “" + item.title + "” · approve the MTN request on your phone.";
+  panel.classList.remove("hidden");
+}
+async function beginMembershipCheckout() {
+  if (profile.role === "admin") return;
+  if (!membership || !membership.payments_enabled) {
+    setWalletMessage("MTN MoMo is not configured. No payment was taken.", "warning");
     return;
   }
-  p.textContent = "Your creator account is approved. Uploads remain private until a moderator reviews them.";
-  gate.appendChild(p);
-  uploadForm.classList.remove("hidden");
+  const phoneNumber = $("#membershipPhone").value.trim();
+  if (!phoneNumber) {
+    $("#membershipPhone").focus();
+    setWalletMessage("Enter the MTN Uganda phone number to use for this payment.", "warning");
+    return;
+  }
+  const button = $("#membershipButton");
+  button.disabled = true;
+  try {
+    const result = await request("/membership/checkout", {
+      method: "POST",
+      body: JSON.stringify({ phoneNumber })
+    });
+    if (result.paymentId) {
+      savePendingPayment({ id: result.paymentId, kind: "membership" });
+      setWalletMessage("Approve the MTN request on your phone, then check its status here.");
+    } else if (result.active) {
+      setWalletMessage("Membership is active.", "success");
+      await refreshProfile();
+    }
+  } catch (error) {
+    setWalletMessage(friendlyError(error), "warning");
+  } finally {
+    button.disabled = !(membership && membership.payments_enabled);
+  }
+}
+async function checkPaymentStatus() {
+  if (!pendingPayment) return;
+  const button = $("#checkPaymentButton");
+  button.disabled = true;
+  button.textContent = "Checking…";
+  try {
+    const result = await request("/payments/" + encodeURIComponent(pendingPayment.id) + "/status");
+    if (result.status === "PENDING") {
+      setWalletMessage("Payment is still waiting for MTN confirmation. Approve the request on your phone, then check again.");
+      return;
+    }
+    if (result.status === "FAILED") {
+      setWalletMessage("MTN did not confirm this payment. Nothing was credited. You can try again.", "warning");
+      pendingPayment = null;
+      sessionStorage.removeItem("mn_pending_payment");
+      renderPendingPayment();
+      await loadWallet();
+      return;
+    }
+    if (result.status === "SUCCESSFUL") {
+      const completed = pendingPayment;
+      pendingPayment = null;
+      sessionStorage.removeItem("mn_pending_payment");
+      renderPendingPayment();
+      if (completed.kind === "membership") {
+        await refreshProfile();
+        setWalletMessage("Payment confirmed. Your membership is active for 30 days.", "success");
+      } else {
+        await loadVideos();
+        const video = videoCatalog.find(item => item.id === completed.videoId);
+        setWalletMessage("Payment confirmed. Your video is ready to watch.", "success");
+        if (video) {
+          video.purchased = true;
+          switchView("watch");
+          await playVideo(video);
+        }
+      }
+      await loadWallet();
+      return;
+    }
+  } catch (error) {
+    setWalletMessage(friendlyError(error), "warning");
+  } finally {
+    button.disabled = !pendingPayment;
+    button.textContent = "Check payment status";
+  }
 }
 async function refreshProfile() {
   profile = await request("/auth/me");
-  $("#accountStatus").textContent = "Account: " + profile.age_status + " · Creator: " + profile.creator_status;
+  updateAccountStatus();
   renderUploadGate();
+  if (activeView === "watch") await loadVideos();
 }
-async function submitAge(event) {
-  event.preventDefault();
-  const input = $("#ageReference");
-  try {
-    await request("/account/age-verification", {
-      method: "POST",
-      body: JSON.stringify({ providerReference: input.value.trim() })
-    });
-    input.value = "";
-    await refreshProfile();
-    setAppMessage("Your age-verification reference is in the moderator review queue.", "success");
-  } catch (error) { setAppMessage(friendlyError(error), "warning"); }
-}
-async function applyCreator() {
-  try {
-    await request("/creator/apply", { method: "POST", body: "{}" });
-    await refreshProfile();
-    setAppMessage("Your creator application is in the review queue.", "success");
-  } catch (error) { setAppMessage(friendlyError(error), "warning"); }
+function renderUploadGate() {
+  const gate = $("#uploadGate");
+  const form = $("#uploadForm");
+  const active = membershipIsActive();
+  gate.replaceChildren();
+  const p = document.createElement("p");
+  p.className = "status-copy";
+  if (active) {
+    p.textContent = profile.role === "admin"
+      ? "Site admin access is active. Admin videos are priced at UGX 20,000 each. Uploads stay private until approved."
+      : "Your membership is active. Submit a video for review; set your own price or make it free.";
+  } else {
+    p.textContent = "All members need an active UGX 10,000 membership every 30 days to upload and watch. The upload form is ready below; activate membership from Membership & wallet.";
+    const actions = document.createElement("div");
+    actions.className = "button-row";
+    actions.appendChild(makeButton("Open Membership & wallet", "primary-button compact", () => switchView("wallet")));
+    gate.append(p, actions);
+  }
+  if (active) gate.appendChild(p);
+  form.classList.toggle("is-disabled", !active);
+  $$("input,button", form).forEach(control => {
+    if (control.id !== "uploadMessage") control.disabled = !active;
+  });
+  if (profile.role === "admin") {
+    $("#videoPrice").value = "20000";
+    $("#videoPrice").readOnly = true;
+    $("#videoPriceNote").textContent = "Admin videos are fixed at UGX 20,000 each.";
+  } else {
+    $("#videoPrice").readOnly = false;
+    if (!$("#videoPrice").value || $("#videoPrice").value === "20000") $("#videoPrice").value = "0";
+    $("#videoPriceNote").textContent = "Set your price for this video. Free videos are allowed.";
+  }
 }
 function addModelRow() {
   const wrapper = document.createElement("fieldset");
@@ -294,6 +492,8 @@ function addModelRow() {
     label.appendChild(input);
     wrapper.appendChild(label);
   });
+  const remove = makeButton("Remove person", "text-button", () => wrapper.remove());
+  wrapper.appendChild(remove);
   $("#modelsWrap").appendChild(wrapper);
 }
 async function putFile(url, file, headers) {
@@ -302,20 +502,34 @@ async function putFile(url, file, headers) {
 }
 async function uploadVideo(event) {
   event.preventDefault();
+  if (!membershipIsActive()) {
+    setAppMessage("Activate your monthly membership before uploading.", "warning");
+    switchView("wallet");
+    return;
+  }
   const button = $("#uploadButton");
   const message = $("#uploadMessage");
   message.textContent = "";
+  message.classList.remove("visible");
   const videoFile = $("#videoFile").files[0];
   const rows = $$(".model-row", $("#modelsWrap"));
-  if (!videoFile || rows.length < 1) { message.textContent = "Choose a video and add at least one person."; message.classList.add("visible"); return; }
-  if (videoFile.size > 200 * 1024 * 1024) { message.textContent = "The video must be 200 MB or smaller."; message.classList.add("visible"); return; }
+  if (!videoFile) {
+    message.textContent = "Choose a video file.";
+    message.classList.add("visible");
+    return;
+  }
+  if (videoFile.size > 200 * 1024 * 1024) {
+    message.textContent = "The video must be 200 MB or smaller.";
+    message.classList.add("visible");
+    return;
+  }
   const models = [];
   for (const row of rows) {
     const name = $("[data-field=modelName]", row).value.trim();
     const idVerificationRef = $("[data-field=modelReference]", row).value.trim();
     const releaseFile = $("[data-field=releaseFile]", row).files[0];
     if (!name || !idVerificationRef || !releaseFile) {
-      message.textContent = "Enter each person's name and reference, and attach each signed release.";
+      message.textContent = "Complete the name, reference, and signed release for each person you add.";
       message.classList.add("visible");
       return;
     }
@@ -324,13 +538,7 @@ async function uploadVideo(event) {
       message.classList.add("visible");
       return;
     }
-    models.push({
-      name,
-      idVerificationRef,
-      releaseFileType: releaseFile.type,
-      releaseFileSize: releaseFile.size,
-      file: releaseFile
-    });
+    models.push({ name, idVerificationRef, releaseFileType: releaseFile.type, releaseFileSize: releaseFile.size, file: releaseFile });
   }
   const payload = {
     title: $("#videoTitle").value.trim(),
@@ -353,17 +561,16 @@ async function uploadVideo(event) {
     await request("/videos/" + encodeURIComponent(signed.id) + "/complete", { method: "POST", body: "{}" });
     $("#uploadForm").reset();
     $("#modelsWrap").replaceChildren();
-    addModelRow();
     message.textContent = "Upload received. It is private and waiting for moderator review.";
     message.classList.add("visible");
-    setAppMessage("Video submitted for review.", "success");
+    setAppMessage("Video submitted for moderator review.", "success");
   } catch (error) {
     message.textContent = error.message === "file_upload_failed"
-      ? "A private file upload did not finish. Please start the upload again."
+      ? "The private file upload did not finish. Please start the upload again."
       : friendlyError(error);
     message.classList.add("visible");
   } finally {
-    button.disabled = false;
+    button.disabled = !membershipIsActive();
     button.textContent = "Upload for review";
   }
 }
@@ -414,10 +621,7 @@ async function loadAdmin() {
       continue;
     }
     if (!rows.length) {
-      const p = document.createElement("p");
-      p.className = "muted";
-      p.textContent = "Nothing waiting for review.";
-      container.appendChild(p);
+      emptyState(container, "Nothing waiting for review.");
       continue;
     }
     rows.forEach(row => {
@@ -436,7 +640,7 @@ async function loadAdmin() {
         ]);
         container.appendChild(item);
       } else if (id === "contentQueue") {
-        const item = queueItem(row.title, "Status: " + row.status);
+        const item = queueItem(row.title, "Status: " + row.status + " · " + formatUgx(row.price_ugx));
         (row.models || []).forEach(model => {
           const modelBox = document.createElement("div");
           modelBox.className = "model-review";
@@ -476,6 +680,8 @@ $("#loginTab").addEventListener("click", () => setMode("login"));
 $("#registerTab").addEventListener("click", () => setMode("register"));
 $("#logoutButton").addEventListener("click", () => {
   sessionStorage.removeItem("mn_token");
+  sessionStorage.removeItem("mn_pending_payment");
+  pendingPayment = null;
   setMode("login");
   showAuth();
 });
@@ -483,10 +689,9 @@ authForm.addEventListener("submit", authenticate);
 $$(".nav-button").forEach(button => button.addEventListener("click", () => switchView(button.dataset.view)));
 $("#refreshVideos").addEventListener("click", loadVideos);
 $("#refreshAdmin").addEventListener("click", loadAdmin);
-$("#ageForm").addEventListener("submit", submitAge);
-$("#creatorApplyButton").addEventListener("click", applyCreator);
+$("#membershipButton").addEventListener("click", beginMembershipCheckout);
+$("#checkPaymentButton").addEventListener("click", checkPaymentStatus);
 $("#addModelButton").addEventListener("click", addModelRow);
 $("#uploadForm").addEventListener("submit", uploadVideo);
 $("#modelsWrap").replaceChildren();
-addModelRow();
 restoreSession();

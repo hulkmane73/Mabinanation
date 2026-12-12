@@ -236,13 +236,13 @@ async function loadVideos() {
     emptyState(list, friendlyError(error));
   }
 }
-function browserRecordingType() {
+function browserMp4RecordingType() {
   if (!window.MediaRecorder || typeof MediaRecorder.isTypeSupported !== "function") return "";
-  return ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm", "video/mp4"]
+  return ["video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/mp4"]
     .find(type => MediaRecorder.isTypeSupported(type)) || "";
 }
 
-async function downloadWatermarkedVideo(player, videoTitle, label, button, message) {
+async function downloadWatermarkedVideo(player, videoTitle, label, button, message, quality) {
   const videoCapture = player.captureStream || player.mozCaptureStream;
   if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream || !videoCapture) {
     throw new Error("watermarked_download_unavailable");
@@ -253,14 +253,17 @@ async function downloadWatermarkedVideo(player, videoTitle, label, button, messa
       player.addEventListener("error", () => reject(new Error("watermarked_download_unavailable")), { once: true });
     });
   }
-  const mimeType = browserRecordingType();
-  if (!mimeType) throw new Error("watermarked_download_unavailable");
+  const mimeType = browserMp4RecordingType();
+  if (!mimeType) throw new Error("mp4_download_unavailable");
 
-  const maxEdge = 1920;
-  const scale = Math.min(1, maxEdge / Math.max(player.videoWidth, player.videoHeight));
+  const sourceWidth = player.videoWidth;
+  const sourceHeight = player.videoHeight;
+  if (!sourceWidth || !sourceHeight) throw new Error("watermarked_download_unavailable");
+  const sourceMaxEdge = Math.max(sourceWidth, sourceHeight);
+  const scale = quality === "optimized" ? Math.min(1, 1280 / sourceMaxEdge) : 1;
   const canvas = document.createElement("canvas");
-  canvas.width = Math.max(2, Math.floor(player.videoWidth * scale / 2) * 2);
-  canvas.height = Math.max(2, Math.floor(player.videoHeight * scale / 2) * 2);
+  canvas.width = Math.max(2, Math.floor(sourceWidth * scale / 2) * 2);
+  canvas.height = Math.max(2, Math.floor(sourceHeight * scale / 2) * 2);
   const context = canvas.getContext("2d");
   if (!context) throw new Error("watermarked_download_unavailable");
 
@@ -268,14 +271,31 @@ async function downloadWatermarkedVideo(player, videoTitle, label, button, messa
   const outputStream = canvas.captureStream(30);
   const audioTracks = playbackStream.getAudioTracks().map(track => track.clone());
   audioTracks.forEach(track => outputStream.addTrack(track));
+  const videoBitsPerSecond = quality === "optimized"
+    ? 2_500_000
+    : Math.min(40_000_000, Math.max(8_000_000, canvas.width * canvas.height * 4));
+  const audioBitsPerSecond = quality === "optimized" ? 128_000 : 192_000;
+  let recorder;
+  try {
+    recorder = new MediaRecorder(outputStream, { mimeType, videoBitsPerSecond, audioBitsPerSecond });
+  } catch {
+    outputStream.getTracks().forEach(track => track.stop());
+    playbackStream.getTracks().forEach(track => track.stop());
+    throw new Error("mp4_download_unavailable");
+  }
+  const recordedType = recorder.mimeType || mimeType;
+  if (!recordedType.toLowerCase().includes("video/mp4")) {
+    outputStream.getTracks().forEach(track => track.stop());
+    playbackStream.getTracks().forEach(track => track.stop());
+    throw new Error("mp4_download_unavailable");
+  }
 
-  const chunks = [];
-  const recorder = new MediaRecorder(outputStream, { mimeType, videoBitsPerSecond: 5_000_000, audioBitsPerSecond: 128_000 });
   const originalTime = player.currentTime;
   const wasPaused = player.paused;
   const wasMuted = player.muted;
   let animationFrame = 0;
   let stoppedByVideo = false;
+  const chunks = [];
   const finished = new Promise((resolve, reject) => {
     recorder.ondataavailable = event => { if (event.data && event.data.size) chunks.push(event.data); };
     recorder.onerror = () => reject(new Error("watermarked_download_failed"));
@@ -284,19 +304,18 @@ async function downloadWatermarkedVideo(player, videoTitle, label, button, messa
 
   const drawFrame = () => {
     context.drawImage(player, 0, 0, canvas.width, canvas.height);
-    const text = label;
     const fontSize = Math.max(18, Math.floor(canvas.width / 28));
     context.font = "700 " + fontSize + "px system-ui, sans-serif";
     context.textAlign = "right";
     const padding = Math.max(12, Math.floor(fontSize * 0.7));
-    const boxWidth = context.measureText(text).width + padding * 2;
+    const boxWidth = context.measureText(label).width + padding * 2;
     const boxHeight = fontSize + padding;
     const x = canvas.width - padding;
     const y = canvas.height - padding;
     context.fillStyle = "rgba(15, 18, 16, 0.68)";
     context.fillRect(x - boxWidth, y - boxHeight, boxWidth, boxHeight);
     context.fillStyle = "rgba(255, 255, 255, 0.92)";
-    context.fillText(text, x - padding, y - Math.floor(padding * 0.55));
+    context.fillText(label, x - padding, y - Math.floor(padding * 0.55));
     animationFrame = requestAnimationFrame(drawFrame);
   };
 
@@ -305,35 +324,39 @@ async function downloadWatermarkedVideo(player, videoTitle, label, button, messa
     if (recorder.state === "recording") recorder.stop();
   };
   player.addEventListener("ended", onVideoEnded, { once: true });
-  button.disabled = true;
-  button.textContent = "Preparing watermarked download…";
-  message.textContent = "The video is being rendered in real time. Keep this page open until the download starts.";
+  button.textContent = quality === "optimized" ? "Creating optimized MP4…" : "Creating highest-resolution MP4…";
+  message.textContent = "The watermarked MP4 is rendering in real time. Keep this page open until the download starts.";
   message.classList.add("visible");
 
   try {
     player.pause();
     if (player.currentTime > 0 || player.ended) {
       player.currentTime = 0;
-      await new Promise(resolve => player.addEventListener("seeked", resolve, { once: true }));
+      await new Promise((resolve, reject) => {
+        player.addEventListener("seeked", resolve, { once: true });
+        player.addEventListener("error", () => reject(new Error("watermarked_download_failed")), { once: true });
+      });
     }
     player.muted = false;
     drawFrame();
     recorder.start(1000);
     await player.play();
-    button.textContent = "Creating watermarked video…";
     await finished;
-    const blob = new Blob(chunks, { type: mimeType });
+    const blob = new Blob(chunks, { type: recordedType });
     if (!blob.size) throw new Error("watermarked_download_failed");
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     const baseName = videoTitle.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "mabina-video";
+    const qualitySuffix = quality === "optimized" ? "optimized" : "highest-resolution";
     anchor.href = url;
-    anchor.download = baseName + "-mabina-watermark." + (mimeType.includes("mp4") ? "mp4" : "webm");
+    anchor.download = baseName + "-mabina-" + qualitySuffix + "-watermark.mp4";
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    message.textContent = "Watermarked download is ready.";
+    message.textContent = quality === "optimized"
+      ? "Optimized, watermarked MP4 download is ready."
+      : "Highest-resolution, watermarked MP4 download is ready.";
   } finally {
     player.removeEventListener("ended", onVideoEnded);
     if (animationFrame) cancelAnimationFrame(animationFrame);
@@ -348,8 +371,7 @@ async function downloadWatermarkedVideo(player, videoTitle, label, button, messa
       }
     } catch {}
     if (!wasPaused && !stoppedByVideo) player.play().catch(() => {});
-    button.disabled = false;
-    button.textContent = "Download with Mabina watermark";
+    button.textContent = quality === "optimized" ? "Download optimized MP4" : "Download highest-resolution MP4";
   }
 }
 
@@ -383,7 +405,13 @@ async function playVideo(video) {
         else if (stage.requestFullscreen) await stage.requestFullscreen();
       } catch { setAppMessage("Full screen is not available in this browser.", "warning"); }
     });
-    const download = makeButton("Download with Mabina watermark", "secondary-button compact", async () => {
+    const downloadButtons = [];
+    let downloadInProgress = false;
+    const startWatermarkedDownload = quality => async event => {
+      if (downloadInProgress) return;
+      downloadInProgress = true;
+      const button = event.currentTarget;
+      downloadButtons.forEach(item => { item.disabled = true; });
       const message = $("#videoDownloadMessage");
       message.textContent = "";
       message.classList.remove("visible");
@@ -392,17 +420,26 @@ async function playVideo(video) {
           player,
           video.title,
           video.is_admin_video ? "MABINA NATION · ADMIN VIDEO" : "MABINA NATION",
-          download,
-          message
+          button,
+          message,
+          quality
         );
       } catch (error) {
-        message.textContent = error.message === "watermarked_download_unavailable"
-          ? "Watermarked downloads are not supported by this browser. Try a current desktop browser."
-          : "The watermarked download could not be created. Try again while the video is available.";
+        message.textContent = error.message === "mp4_download_unavailable"
+          ? "This browser cannot create MP4 downloads. Try a current browser with MP4 recording support."
+          : error.message === "watermarked_download_unavailable"
+            ? "Watermarked MP4 downloads are not supported by this browser."
+            : "The watermarked MP4 could not be created. High-resolution exports may exceed this device’s available memory.";
         message.classList.add("visible");
+      } finally {
+        downloadInProgress = false;
+        downloadButtons.forEach(item => { item.disabled = false; });
       }
-    });
-    actions.append(fullscreen, download);
+    };
+    const downloadOptimized = makeButton("Download optimized MP4", "secondary-button compact", startWatermarkedDownload("optimized"));
+    const downloadHighest = makeButton("Download highest-resolution MP4", "secondary-button compact", startWatermarkedDownload("highest"));
+    downloadButtons.push(downloadOptimized, downloadHighest);
+    actions.append(fullscreen, downloadOptimized, downloadHighest);
     const downloadMessage = document.createElement("p");
     downloadMessage.id = "videoDownloadMessage";
     downloadMessage.className = "message";

@@ -211,7 +211,7 @@ async function createVideoThumbnail(source, requestedTime = null, onDuration = n
     if (!video.videoWidth || !video.videoHeight) throw new Error("thumbnail_generation_failed");
     if (typeof onDuration === "function") onDuration(video.duration);
 
-    let seekTime = Number(requestedTime);
+    let seekTime = requestedTime === null || requestedTime === undefined ? Number.NaN : Number(requestedTime);
     if (!Number.isFinite(seekTime)) {
       seekTime = Number.isFinite(video.duration) && video.duration > 0.5
         ? Math.min(video.duration - 0.1, Math.min(1.5, video.duration * 0.15))
@@ -307,6 +307,7 @@ async function refreshCoverPreview(file, requestedTime = null) {
         ? Math.min(safeDuration - 0.1, Math.min(1.5, safeDuration * 0.15))
         : 0;
       range.value = String(firstFrame);
+      range.style.setProperty("--volume-progress", (range.value / Number(range.max) * 100) + "%");
       $("#coverTimeLabel").textContent = formatPlaybackTime(firstFrame);
     });
     if (token !== coverPreviewToken) return;
@@ -335,6 +336,7 @@ function scheduleCoverFramePreview() {
   const file = $("#videoFile").files[0];
   if (!file) return;
   $("#coverTimeLabel").textContent = formatPlaybackTime(Number($("#coverTime").value));
+  $("#coverTime").style.setProperty("--volume-progress", (Number($("#coverTime").value) / (Number($("#coverTime").max) || 1) * 100) + "%");
   if (coverPreviewTimer) window.clearTimeout(coverPreviewTimer);
   coverPreviewTimer = window.setTimeout(() => {
     coverPreviewTimer = 0;

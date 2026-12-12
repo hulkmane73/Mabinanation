@@ -37,9 +37,12 @@ CREATE TABLE IF NOT EXISTS videos (
   title TEXT NOT NULL,
   price_ugx INT NOT NULL CHECK (price_ugx >= 0),
   storage_key TEXT NOT NULL,
+  thumbnail_key TEXT,
   status TEXT NOT NULL DEFAULT 'quarantined' CHECK (status IN ('quarantined','pending_review','approved','rejected','removed')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS thumbnail_key TEXT;
 
 CREATE TABLE IF NOT EXISTS model_releases (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

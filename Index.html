@@ -1,122 +1,465 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<title>Mabina Nation</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<style>
-:root{--bg:#faf7f2;--card:#fff;--tx:#1f1b16;--mut:#6f675d;--ac:#c4481c;--bd:#e6dfd3}
-@media (prefers-color-scheme:dark){:root{--bg:#171512;--card:#221f1b;--tx:#f3eee6;--mut:#a89f93;--ac:#ee7a4c;--bd:#3a352e}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.5 system-ui,sans-serif}
-.w{max-width:820px;margin:0 auto;padding:16px}
-header{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
-h1{margin:0;font-size:22px;color:var(--ac)}h2{font-size:17px}
-.mut{color:var(--mut);font-size:14px}
-.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px;margin:12px 0}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}
-.th{height:110px;border-radius:8px;margin-bottom:8px;background:linear-gradient(135deg,#c4481c,#e8a33d)}
-input{width:100%;font:inherit;padding:9px;margin:4px 0 10px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--tx)}
-input[type=checkbox]{width:auto;margin-right:6px}
-button{font:inherit;padding:9px 14px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--tx);cursor:pointer}
-button.p{background:var(--ac);border-color:var(--ac);color:#fff}
-.tabs{display:flex;gap:6px;margin:12px 0}.tabs button{flex:1}.tabs .on{background:var(--ac);color:#fff;border-color:var(--ac)}
-.row{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
-#msg{position:sticky;top:0;background:var(--ac);color:#fff;padding:8px 12px;border-radius:8px;display:none;margin:8px 0}
-video{width:100%;border-radius:8px;margin-top:8px}
-.hide{display:none}
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#faf7f2">
+  <title>Mabina Nation</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #faf7f2;
+      --card: #fff;
+      --text: #1f1b16;
+      --muted: #6f675d;
+      --accent: #c4481c;
+      --border: #e6dfd3;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #171512;
+        --card: #221f1b;
+        --text: #f3eee6;
+        --muted: #a89f93;
+        --accent: #ee7a4c;
+        --border: #3a352e;
+      }
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 16px/1.5 system-ui, sans-serif;
+    }
+
+    .wrap { max-width: 900px; margin: auto; padding: 16px; }
+    header, .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+    h1 { margin: 0; color: var(--accent); font-size: 24px; }
+    h2 { font-size: 18px; }
+    .muted { color: var(--muted); font-size: 14px; }
+
+    .card {
+      margin: 12px 0;
+      padding: 16px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--card);
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 12px;
+    }
+
+    .thumbnail {
+      height: 120px;
+      margin-bottom: 10px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #c4481c, #e8a33d);
+    }
+
+    input {
+      width: 100%;
+      margin: 4px 0 10px;
+      padding: 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg);
+      color: var(--text);
+      font: inherit;
+    }
+
+    input[type="checkbox"] { width: auto; margin-right: 6px; }
+
+    button {
+      padding: 9px 14px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--card);
+      color: var(--text);
+      font: inherit;
+      cursor: pointer;
+    }
+
+    button.primary, .tab.active {
+      border-color: var(--accent);
+      background: var(--accent);
+      color: white;
+    }
+
+    .tabs { display: flex; gap: 6px; margin: 12px 0; }
+    .tabs button { flex: 1; }
+    #message { display: none; position: sticky; top: 8px; z-index: 2; padding: 10px; border-radius: 8px; background: var(--accent); color: white; }
+    video { width: 100%; margin-top: 10px; border-radius: 8px; }
+    .hidden { display: none !important; }
+  </style>
 </head>
+
 <body>
-<div class="w">
-<header><h1>Mabina Nation</h1><div><span id="bal" class="mut"></span> <button id="out" class="hide" onclick="logout()">Log out</button></div></header>
-<p class="mut">Celebrating Uganda through its models, fashion, culture and tourism.</p>
-<div id="msg"></div>
+  <main class="wrap">
+    <header>
+      <h1>Mabina Nation</h1>
+      <div>
+        <span id="balance" class="muted"></span>
+        <button id="logoutButton" class="hidden">Log out</button>
+      </div>
+    </header>
 
-<div id="auth" class="card">
-  <h2>Sign in or create an account</h2>
-  <input id="em" type="email" placeholder="Email">
-  <input id="pw" type="password" placeholder="Password (10+ characters)">
-  <button class="p" onclick="auth('login')">Log in</button> <button onclick="auth('register')">Create account</button>
-</div>
+    <p class="muted">Celebrating Uganda through its models, fashion, culture and tourism.</p>
+    <div id="message" role="status" aria-live="polite"></div>
 
-<div id="app" class="hide">
-  <div class="tabs"><button id="t-watch" onclick="tab('watch')">Watch</button><button id="t-wallet" onclick="tab('wallet')">Wallet</button><button id="t-up" onclick="tab('up')">Upload</button></div>
+    <section id="authPanel" class="card">
+      <h2>Sign in or create an account</h2>
+      <label for="email">Email</label>
+      <input id="email" type="email" autocomplete="email" required>
 
-  <div id="watch"><div id="list" class="grid"></div><div id="player"></div></div>
+      <label for="password">Password (at least 10 characters)</label>
+      <input id="password" type="password" autocomplete="current-password" minlength="10" required>
 
-  <div id="wallet" class="hide card">
-    <h2>Add money with MTN MoMo</h2>
-    <input id="ph" placeholder="MTN number, e.g. 2567XXXXXXXX" inputmode="numeric">
-    <input id="am" type="number" placeholder="Amount in UGX (minimum 1000)">
-    <button class="p" onclick="topup()">Send payment request</button>
-    <p class="mut">You will get a prompt on your phone. Approve it with your MoMo PIN.</p>
-  </div>
+      <button id="loginButton" class="primary">Log in</button>
+      <button id="registerButton">Create account</button>
+    </section>
 
-  <div id="up" class="hide card">
-    <h2>Upload a video (verified creators only)</h2>
-    <input id="vt" placeholder="Video title">
-    <input id="vp" type="number" placeholder="Price in UGX">
-    <input id="mn" placeholder="Model full legal name">
-    <input id="mi" placeholder="Model ID verification reference">
-    <input id="mc" placeholder="Signed release document reference">
-    <label class="mut"><input id="ok" type="checkbox">Content is about modeling, fashion, culture or tourism. No nudity or sexual content.</label>
-    <input id="vf" type="file" accept="video/*">
-    <button class="p" onclick="upload()">Upload</button>
-    <div id="prog" class="mut"></div>
-    <p class="mut">Uploads are scanned and reviewed by a moderator before they appear.</p>
-  </div>
-</div>
-</div>
+    <section id="appPanel" class="hidden">
+      <nav class="tabs" aria-label="Site sections">
+        <button class="tab active" data-tab="watch">Watch</button>
+        <button class="tab" data-tab="wallet">Wallet</button>
+        <button class="tab" data-tab="upload">Upload</button>
+      </nav>
 
-<script>
-// 1) Replace this with your deployed backend address (from Railway or Render).
-var API = "https://YOUR-BACKEND-URL";
-var token = null;
-try { token = sessionStorage.getItem("mn_token"); } catch (e) {}
-function $(i){return document.getElementById(i)}
-function say(m){var b=$("msg");b.textContent=m;b.style.display="block";setTimeout(function(){b.style.display="none"},4500)}
-async function api(path,opt){
-  opt=opt||{};opt.headers=Object.assign({"Content-Type":"application/json"},opt.headers||{});
-  if(token)opt.headers.Authorization="Bearer "+token;
-  var r=await fetch(API+path,opt),d={};try{d=await r.json()}catch(e){}
-  if(!r.ok)throw new Error(d.error||d.message||("Error "+r.status));
-  return d;
-}
-function show(){var on=!!token;$("auth").classList.toggle("hide",on);$("app").classList.toggle("hide",!on);$("out").classList.toggle("hide",!on);if(on){tab("watch");wallet()}}
-function tab(t){["watch","wallet","up"].forEach(function(x){$(x).classList.toggle("hide",x!==t);$("t-"+x).classList.toggle("on",x===t)});if(t==="watch")videos()}
-async function auth(kind){
-  try{var d=await api("/auth/"+kind,{method:"POST",body:JSON.stringify({email:$("em").value,password:$("pw").value})});
-    token=d.token;try{sessionStorage.setItem("mn_token",token)}catch(e){}show()}catch(e){say(e.message)}
-}
-function logout(){token=null;try{sessionStorage.removeItem("mn_token")}catch(e){}$("bal").textContent="";show()}
-async function wallet(){try{var d=await api("/wallet");$("bal").textContent="Wallet: UGX "+d.balance_ugx.toLocaleString()}catch(e){}}
-async function videos(){
-  try{var v=await api("/videos"),h="";
-    v.forEach(function(x){h+='<div class="card"><div class="th"></div><b>'+esc(x.title)+'</b><div class="row"><span class="mut">UGX '+x.price_ugx.toLocaleString()+'</span><span><button class="p" onclick="buy(\''+x.id+'\')">Buy</button> <button onclick="watchV(\''+x.id+'\')">Watch</button> <button onclick="report(\''+x.id+'\')">Report</button></span></div></div>'});
-    $("list").innerHTML=h||'<p class="mut">No videos yet. Check back soon.</p>'}catch(e){say(e.message)}
-}
-function esc(s){var d=document.createElement("div");d.textContent=s;return d.innerHTML}
-async function buy(id){try{await api("/videos/"+id+"/purchase",{method:"POST"});say("Purchased. Tap Watch.");wallet()}catch(e){say(e.message==="insufficient_funds"?"Not enough money. Add funds in Wallet.":e.message)}}
-async function watchV(id){try{var d=await api("/videos/"+id+"/stream");$("player").innerHTML='<video controls autoplay src="'+d.url+'"></video>';$("player").scrollIntoView()}catch(e){say(e.message==="purchase_required"?"Buy this video first.":e.message)}}
-async function report(id){var r=prompt("Why are you reporting this video?");if(!r)return;try{await api("/reports",{method:"POST",body:JSON.stringify({videoId:id,reason:r})});say("Thank you. A moderator will review it.")}catch(e){say(e.message)}}
-async function topup(){
-  try{var d=await api("/wallet/topup",{method:"POST",body:JSON.stringify({amountUgx:parseInt($("am").value,10),phone:$("ph").value.trim()})});
-    say("Check your phone and approve the payment.");var n=0,t=setInterval(async function(){n++;try{var s=await api("/wallet/topup/"+d.paymentId);
-      if(s.status==="SUCCESSFUL"){clearInterval(t);say("Payment received.");wallet()}else if(s.status==="FAILED"||n>40){clearInterval(t);say("Payment not completed.")}}catch(e){}},4000)}
-  catch(e){say(e.message)}
-}
-function upload(){
-  var f=$("vf").files[0];if(!f||!$("ok").checked){say("Choose a video and accept the content rules.");return}
-  api("/videos",{method:"POST",body:JSON.stringify({title:$("vt").value,priceUgx:parseInt($("vp").value,10),acceptsContentRules:true,
-    models:[{name:$("mn").value,idVerificationRef:$("mi").value,consentDocKey:$("mc").value}]})}).then(function(d){
-    var x=new XMLHttpRequest();x.open("PUT",d.uploadUrl);
-    x.upload.onprogress=function(e){if(e.lengthComputable)$("prog").textContent="Uploading "+Math.round(e.loaded/e.total*100)+"%"};
-    x.onload=function(){$("prog").textContent="";say("Uploaded. It will appear after review.")};
-    x.onerror=function(){say("Upload failed. Try again.")};x.send(f)}).catch(function(e){say(e.message)});
-}
-if(API.indexOf("YOUR-BACKEND-URL")>-1)say("Set API at the top of the script to your backend address.");
-show();
-</script>
+      <section id="watchPanel">
+        <div id="videoList" class="grid"></div>
+        <div id="player"></div>
+      </section>
+
+      <section id="walletPanel" class="card hidden">
+        <h2>Add money with MTN MoMo</h2>
+        <label for="phone">MTN number</label>
+        <input id="phone" inputmode="numeric" placeholder="2567XXXXXXXX">
+
+        <label for="amount">Amount in UGX (minimum 1,000)</label>
+        <input id="amount" type="number" min="1000" step="1">
+
+        <button id="topupButton" class="primary">Send payment request</button>
+        <p class="muted">Approve the payment prompt on your phone.</p>
+      </section>
+
+      <section id="uploadPanel" class="card hidden">
+        <h2>Upload a video (verified creators only)</h2>
+        <label for="videoTitle">Video title</label>
+        <input id="videoTitle">
+
+        <label for="videoPrice">Price in UGX</label>
+        <input id="videoPrice" type="number" min="0" step="1">
+
+        <label for="modelName">Model full legal name</label>
+        <input id="modelName">
+
+        <label for="modelId">Model ID verification reference</label>
+        <input id="modelId">
+
+        <label for="consentRef">Signed release document reference</label>
+        <input id="consentRef">
+
+        <label class="muted">
+          <input id="contentRules" type="checkbox">
+          This content follows the site rules. No nudity or sexual content.
+        </label>
+
+        <label for="videoFile">Video file</label>
+        <input id="videoFile" type="file" accept="video/*">
+
+        <button id="uploadButton" class="primary">Upload</button>
+        <p id="uploadProgress" class="muted"></p>
+        <p class="muted">Uploads are scanned and reviewed before publication.</p>
+      </section>
+    </section>
+  </main>
+
+  <script>
+    // Replace this with the URL of your deployed Fastify backend.
+    const API = "https://YOUR-BACKEND-URL";
+
+    let token = sessionStorage.getItem("mn_token");
+    let messageTimer;
+
+    const byId = (id) => document.getElementById(id);
+    const apiBase = API.replace(/\/+$/, "");
+
+    function showMessage(text) {
+      const box = byId("message");
+      box.textContent = text;
+      box.style.display = "block";
+      clearTimeout(messageTimer);
+      messageTimer = setTimeout(() => { box.style.display = "none"; }, 5000);
+    }
+
+    async function api(path, options = {}) {
+      if (apiBase.includes("YOUR-BACKEND-URL")) {
+        throw new Error("Set the backend URL in the API setting at the top of this script.");
+      }
+
+      const headers = { ...(options.headers || {}) };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      if (options.body && !headers["Content-Type"]) {
+        headers["Content-Type"] = "application/json";
+      }
+
+      const response = await fetch(`${apiBase}${path}`, { ...options, headers });
+      let data = {};
+      try { data = await response.json(); } catch {}
+
+      if (!response.ok) {
+        throw new Error(data.error || data.message || `Request failed (${response.status})`);
+      }
+      return data;
+    }
+
+    function updateView() {
+      const signedIn = Boolean(token);
+      byId("authPanel").classList.toggle("hidden", signedIn);
+      byId("appPanel").classList.toggle("hidden", !signedIn);
+      byId("logoutButton").classList.toggle("hidden", !signedIn);
+      if (signedIn) {
+        loadWallet();
+        loadVideos();
+      }
+    }
+
+    async function authenticate(kind) {
+      try {
+        const data = await api(`/auth/${kind}`, {
+          method: "POST",
+          body: JSON.stringify({
+            email: byId("email").value.trim(),
+            password: byId("password").value
+          })
+        });
+        token = data.token;
+        sessionStorage.setItem("mn_token", token);
+        updateView();
+      } catch (error) {
+        showMessage(error.message);
+      }
+    }
+
+    async function loadWallet() {
+      try {
+        const data = await api("/wallet");
+        byId("balance").textContent =
+          `Wallet: UGX ${Number(data.balance_ugx).toLocaleString()}`;
+      } catch {}
+    }
+
+    function selectTab(name) {
+      for (const tab of document.querySelectorAll(".tab")) {
+        tab.classList.toggle("active", tab.dataset.tab === name);
+      }
+      byId("watchPanel").classList.toggle("hidden", name !== "watch");
+      byId("walletPanel").classList.toggle("hidden", name !== "wallet");
+      byId("uploadPanel").classList.toggle("hidden", name !== "upload");
+      if (name === "watch") loadVideos();
+    }
+
+    async function loadVideos() {
+      try {
+        const videos = await api("/videos");
+        const list = byId("videoList");
+        list.replaceChildren();
+
+        if (!videos.length) {
+          const empty = document.createElement("p");
+          empty.className = "muted";
+          empty.textContent = "No videos yet. Check back soon.";
+          list.append(empty);
+          return;
+        }
+
+        for (const video of videos) {
+          const card = document.createElement("article");
+          card.className = "card";
+
+          const thumbnail = document.createElement("div");
+          thumbnail.className = "thumbnail";
+
+          const title = document.createElement("strong");
+          title.textContent = video.title;
+
+          const row = document.createElement("div");
+          row.className = "row";
+
+          const price = document.createElement("span");
+          price.className = "muted";
+          price.textContent = `UGX ${Number(video.price_ugx).toLocaleString()}`;
+
+          const actions = document.createElement("div");
+          const buyButton = document.createElement("button");
+          buyButton.className = "primary";
+          buyButton.textContent = "Buy";
+          buyButton.addEventListener("click", () => buyVideo(video.id));
+
+          const watchButton = document.createElement("button");
+          watchButton.textContent = "Watch";
+          watchButton.addEventListener("click", () => watchVideo(video.id));
+
+          const reportButton = document.createElement("button");
+          reportButton.textContent = "Report";
+          reportButton.addEventListener("click", () => reportVideo(video.id));
+
+          actions.append(buyButton, watchButton, reportButton);
+          row.append(price, actions);
+          card.append(thumbnail, title, row);
+          list.append(card);
+        }
+      } catch (error) {
+        showMessage(error.message);
+      }
+    }
+
+    async function buyVideo(id) {
+      try {
+        await api(`/videos/${encodeURIComponent(id)}/purchase`, { method: "POST" });
+        showMessage("Purchased. You can watch the video now.");
+        loadWallet();
+      } catch (error) {
+        showMessage(error.message === "insufficient_funds"
+          ? "Not enough money. Add funds in Wallet."
+          : error.message);
+      }
+    }
+
+    async function watchVideo(id) {
+      try {
+        const data = await api(`/videos/${encodeURIComponent(id)}/stream`);
+        const player = byId("player");
+        const video = document.createElement("video");
+        video.controls = true;
+        video.autoplay = true;
+        video.src = data.url;
+        player.replaceChildren(video);
+        player.scrollIntoView({ behavior: "smooth" });
+      } catch (error) {
+        showMessage(error.message === "purchase_required"
+          ? "Buy this video first."
+          : error.message);
+      }
+    }
+
+    async function reportVideo(id) {
+      const reason = prompt("Why are you reporting this video?");
+      if (!reason) return;
+
+      try {
+        await api("/reports", {
+          method: "POST",
+          body: JSON.stringify({ videoId: id, reason })
+        });
+        showMessage("Thank you. A moderator will review it.");
+      } catch (error) {
+        showMessage(error.message);
+      }
+    }
+
+    async function startTopup() {
+      try {
+        const data = await api("/wallet/topup", {
+          method: "POST",
+          body: JSON.stringify({
+            amountUgx: Number.parseInt(byId("amount").value, 10),
+            phone: byId("phone").value.trim()
+          })
+        });
+
+        showMessage("Check your phone and approve the payment.");
+        let checks = 0;
+        const timer = setInterval(async () => {
+          checks++;
+          try {
+            const status = await api(`/wallet/topup/${encodeURIComponent(data.paymentId)}`);
+            if (status.status === "SUCCESSFUL") {
+              clearInterval(timer);
+              showMessage("Payment received.");
+              loadWallet();
+            } else if (status.status === "FAILED" || checks > 40) {
+              clearInterval(timer);
+              showMessage("Payment was not completed.");
+            }
+          } catch {
+            if (checks > 40) clearInterval(timer);
+          }
+        }, 4000);
+      } catch (error) {
+        showMessage(error.message);
+      }
+    }
+
+    async function uploadVideo() {
+      const file = byId("videoFile").files[0];
+      if (!file || !byId("contentRules").checked) {
+        showMessage("Choose a video and accept the content rules.");
+        return;
+      }
+
+      try {
+        const data = await api("/videos", {
+          method: "POST",
+          body: JSON.stringify({
+            title: byId("videoTitle").value.trim(),
+            priceUgx: Number.parseInt(byId("videoPrice").value, 10),
+            acceptsContentRules: true,
+            models: [{
+              name: byId("modelName").value.trim(),
+              idVerificationRef: byId("modelId").value.trim(),
+              consentDocKey: byId("consentRef").value.trim()
+            }]
+          })
+        });
+
+        const request = new XMLHttpRequest();
+        request.open("PUT", data.uploadUrl);
+        request.upload.onprogress = (event) => {
+          if (event.lengthComputable) {
+            byId("uploadProgress").textContent =
+              `Uploading ${Math.round(event.loaded / event.total * 100)}%`;
+          }
+        };
+        request.onload = () => {
+          byId("uploadProgress").textContent = "";
+          if (request.status >= 200 && request.status < 300) {
+            showMessage("Uploaded. It will appear after review.");
+          } else {
+            showMessage("Upload failed. Try again.");
+          }
+        };
+        request.onerror = () => showMessage("Upload failed. Try again.");
+        request.send(file);
+      } catch (error) {
+        showMessage(error.message);
+      }
+    }
+
+    byId("loginButton").addEventListener("click", () => authenticate("login"));
+    byId("registerButton").addEventListener("click", () => authenticate("register"));
+    byId("logoutButton").addEventListener("click", () => {
+      token = null;
+      sessionStorage.removeItem("mn_token");
+      byId("balance").textContent = "";
+      byId("player").replaceChildren();
+      updateView();
+    });
+    byId("topupButton").addEventListener("click", startTopup);
+    byId("uploadButton").addEventListener("click", uploadVideo);
+
+    for (const tab of document.querySelectorAll(".tab")) {
+      tab.addEventListener("click", () => selectTab(tab.dataset.tab));
+    }
+
+    updateView();
+  </script>
 </body>
 </html>

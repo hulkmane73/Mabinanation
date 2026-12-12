@@ -122,7 +122,14 @@
           <p id="videoPriceNote" class="field-hint">Creators choose the price for each video. Free videos are allowed.</p>
           <label for="videoFile">Video file (MP4, WebM or MOV; maximum 200 MB)</label>
           <input id="videoFile" type="file" accept="video/mp4,video/webm,video/quicktime" required>
-          <p class="field-hint">A thumbnail is created from your video and shown as the preview after moderator approval.</p>
+          <div id="coverPicker" class="cover-picker hidden">
+            <h3>Choose the video cover photo</h3>
+            <p class="muted">This still image will appear before someone opens your video. Move the slider to choose a clear frame showing the people or scene in it.</p>
+            <div class="cover-preview"><img id="coverPreview" alt="Selected video cover photo preview"></div>
+            <label for="coverTime">Thumbnail frame <span id="coverTimeLabel">0:00</span></label>
+            <input id="coverTime" type="range" min="0" max="1" step="0.1" value="0" disabled>
+            <p id="coverMessage" class="field-hint" role="status" aria-live="polite"></p>
+          </div>
           <div class="model-heading"><h3>People shown (optional)</h3><button id="addModelButton" class="text-button" type="button">Add person</button></div>
           <p class="field-hint">If people appear, add each person and attach their signed release. A moderator checks references before approval.</p>
           <div id="modelsWrap"></div>

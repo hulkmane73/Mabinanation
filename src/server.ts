@@ -73,8 +73,8 @@ await app.register(fastifyHelmet, {
       defaultSrc: ["'self'"],
       scriptSrc: ["'self'"],
       styleSrc: ["'self'"],
-      imgSrc: ["'self'", "data:", ...(storageOrigin ? [storageOrigin] : [])],
-      mediaSrc: ["'self'", ...(storageOrigin ? [storageOrigin] : [])],
+      imgSrc: ["'self'", "data:", "blob:", ...(storageOrigin ? [storageOrigin] : [])],
+      mediaSrc: ["'self'", "blob:", ...(storageOrigin ? [storageOrigin] : [])],
       connectSrc: ["'self'", ...(storageOrigin ? [storageOrigin] : [])],
       objectSrc: ["'none'"],
       frameAncestors: ["'none'"]

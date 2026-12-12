@@ -65,6 +65,7 @@ const db = new pg.Pool({
   connectionTimeoutMillis: 10_000
 });
 const app = Fastify({ logger: true, bodyLimit: 1_048_576 });
+await db.query("ALTER TABLE videos ADD COLUMN IF NOT EXISTS thumbnail_key TEXT");
 
 await app.register(fastifyHelmet, {
   contentSecurityPolicy: {
@@ -72,7 +73,7 @@ await app.register(fastifyHelmet, {
       defaultSrc: ["'self'"],
       scriptSrc: ["'self'"],
       styleSrc: ["'self'"],
-      imgSrc: ["'self'", "data:"],
+      imgSrc: ["'self'", "data:", ...(storageOrigin ? [storageOrigin] : [])],
       mediaSrc: ["'self'", ...(storageOrigin ? [storageOrigin] : [])],
       connectSrc: ["'self'", ...(storageOrigin ? [storageOrigin] : [])],
       objectSrc: ["'none'"],
@@ -515,19 +516,47 @@ app.post("/wallet/topup", { preHandler: requireUser }, async (_req, reply) => {
 app.get("/videos", { preHandler: requireUser }, async (req) => {
   const user = req.user as SessionUser;
   const result = await db.query(
-    "SELECT v.id,v.title,v.price_ugx,v.created_at,(creator.role='admin') AS is_admin_video,(EXISTS(SELECT 1 FROM entitlements e WHERE e.video_id=v.id AND e.user_id=$1) OR v.creator_id=$1) AS purchased FROM videos v JOIN users creator ON creator.id=v.creator_id WHERE v.status='approved' ORDER BY v.created_at DESC LIMIT 50",
+    "SELECT v.id,v.title,v.price_ugx,v.created_at,v.thumbnail_key,(creator.role='admin') AS is_admin_video,(EXISTS(SELECT 1 FROM entitlements e WHERE e.video_id=v.id AND e.user_id=$1) OR v.creator_id=$1) AS purchased FROM videos v JOIN users creator ON creator.id=v.creator_id WHERE v.status='approved' ORDER BY v.created_at DESC LIMIT 50",
     [user.id]
   );
-  return result.rows;
+  const videos = result.rows as Array<{
+    id: string;
+    title: string;
+    price_ugx: number;
+    created_at: string;
+    thumbnail_key: string | null;
+    is_admin_video: boolean;
+    purchased: boolean;
+  }>;
+  return Promise.all(videos.map(async (video) => {
+    const thumbnail_url = video.thumbnail_key && storageReady && s3
+      ? await getSignedUrl(
+        s3,
+        new GetObjectCommand({ Bucket: bucket, Key: video.thumbnail_key }),
+        { expiresIn: 300 }
+      )
+      : null;
+    return {
+      id: video.id,
+      title: video.title,
+      price_ugx: video.price_ugx,
+      created_at: video.created_at,
+      is_admin_video: video.is_admin_video,
+      purchased: video.purchased,
+      thumbnail_url
+    };
+  }));
 });
 
 const maxVideoBytes = 200 * 1024 * 1024;
+const maxThumbnailBytes = 1024 * 1024;
 const uploadSchema = z.object({
   title: z.string().trim().min(1).max(200),
   priceUgx: z.number().int().min(0).max(100_000_000),
   acceptsContentRules: z.literal(true),
   fileType: z.enum(["video/mp4", "video/webm", "video/quicktime"]),
   fileSize: z.number().int().positive().max(maxVideoBytes),
+  thumbnailSize: z.number().int().positive().max(maxThumbnailBytes),
   models: z.array(z.object({
     name: z.string().trim().min(2).max(150),
     idVerificationRef: z.string().trim().min(3).max(250),
@@ -556,6 +585,22 @@ app.post("/videos", { preHandler: requireUser }, async (req, reply) => {
     }),
     { expiresIn: 900 }
   );
+  const thumbnailKey = "thumbnails/" + randomUUID();
+  const thumbnailUploadUrl = await getSignedUrl(
+    s3,
+    new PutObjectCommand({
+      Bucket: bucket,
+      Key: thumbnailKey,
+      ContentType: "image/jpeg",
+      ContentLength: parsed.data.thumbnailSize,
+      Metadata: { owner_id: user.id }
+    }),
+    { expiresIn: 900 }
+  );
+  const thumbnailUploadHeaders = {
+    "Content-Type": "image/jpeg",
+    "x-amz-meta-owner_id": user.id
+  };
   const releaseUploads = await Promise.all(parsed.data.models.map(async (model, modelIndex) => {
     const releaseKey = "releases/" + randomUUID();
     const releaseUrl = await getSignedUrl(
@@ -598,8 +643,8 @@ app.post("/videos", { preHandler: requireUser }, async (req, reply) => {
 
     const priceUgx = state.role === "admin" ? adminVideoPriceUgx : parsed.data.priceUgx;
     const result = await client.query(
-      "INSERT INTO videos(creator_id,title,price_ugx,storage_key,status) VALUES($1,$2,$3,$4,'quarantined') RETURNING id",
-      [user.id, parsed.data.title, priceUgx, key]
+      "INSERT INTO videos(creator_id,title,price_ugx,storage_key,thumbnail_key,status) VALUES($1,$2,$3,$4,$5,'quarantined') RETURNING id",
+      [user.id, parsed.data.title, priceUgx, key, thumbnailKey]
     );
     videoId = String(result.rows[0].id);
     for (const [index, model] of parsed.data.models.entries()) {
@@ -624,6 +669,8 @@ app.post("/videos", { preHandler: requireUser }, async (req, reply) => {
       "Content-Type": parsed.data.fileType,
       "x-amz-meta-owner_id": user.id
     },
+    thumbnailUploadUrl,
+    thumbnailUploadHeaders,
     releaseUploads,
     expiresInSeconds: 900
   });
@@ -636,11 +683,12 @@ app.post("/videos/:id/complete", { preHandler: requireUser }, async (req, reply)
   if (!storageReady || !s3) return reply.code(503).send({ error: "storage_not_configured" });
 
   const result = await db.query(
-    "SELECT storage_key FROM videos WHERE id=$1 AND creator_id=$2 AND status='quarantined'",
+    "SELECT storage_key,thumbnail_key FROM videos WHERE id=$1 AND creator_id=$2 AND status='quarantined'",
     [id.data, user.id]
   );
-  const row = result.rows[0] as { storage_key: string } | undefined;
+  const row = result.rows[0] as { storage_key: string; thumbnail_key: string | null } | undefined;
   if (!row) return reply.code(404).send({ error: "not_found" });
+  if (!row.thumbnail_key) return reply.code(409).send({ error: "thumbnail_missing" });
 
   try {
     const head = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: row.storage_key }));
@@ -655,6 +703,22 @@ app.post("/videos/:id/complete", { preHandler: requireUser }, async (req, reply)
     }
   } catch {
     return reply.code(409).send({ error: "upload_not_found" });
+  }
+
+  try {
+    const thumbnail = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: row.thumbnail_key }));
+    if (
+      !thumbnail.ContentLength ||
+      thumbnail.ContentLength > maxThumbnailBytes ||
+      thumbnail.ContentType !== "image/jpeg"
+    ) {
+      return reply.code(400).send({ error: "invalid_video_thumbnail" });
+    }
+    if (thumbnail.Metadata?.owner_id !== user.id) {
+      return reply.code(403).send({ error: "upload_owner_mismatch" });
+    }
+  } catch {
+    return reply.code(409).send({ error: "thumbnail_upload_missing" });
   }
 
   const releases = await db.query(

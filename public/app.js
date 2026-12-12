@@ -304,18 +304,20 @@ async function downloadWatermarkedVideo(player, videoTitle, label, button, messa
 
   const drawFrame = () => {
     context.drawImage(player, 0, 0, canvas.width, canvas.height);
-    const fontSize = Math.max(18, Math.floor(canvas.width / 28));
+    const fontSize = Math.max(12, Math.floor(canvas.width / 36));
     context.font = "700 " + fontSize + "px system-ui, sans-serif";
     context.textAlign = "right";
-    const padding = Math.max(12, Math.floor(fontSize * 0.7));
-    const boxWidth = context.measureText(label).width + padding * 2;
+    const padding = Math.max(6, Math.floor(fontSize * 0.55));
+    const availableTextWidth = Math.max(1, canvas.width - padding * 2);
+    const textWidth = Math.min(context.measureText(label).width, availableTextWidth);
+    const boxWidth = Math.min(canvas.width, textWidth + padding * 2);
     const boxHeight = fontSize + padding;
     const x = canvas.width - padding;
     const y = canvas.height - padding;
     context.fillStyle = "rgba(15, 18, 16, 0.68)";
-    context.fillRect(x - boxWidth, y - boxHeight, boxWidth, boxHeight);
+    context.fillRect(Math.max(0, x - boxWidth), Math.max(0, y - boxHeight), boxWidth, boxHeight);
     context.fillStyle = "rgba(255, 255, 255, 0.92)";
-    context.fillText(label, x - padding, y - Math.floor(padding * 0.55));
+    context.fillText(label, x - padding, y - Math.floor(padding * 0.55), availableTextWidth);
     animationFrame = requestAnimationFrame(drawFrame);
   };
 
@@ -419,7 +421,7 @@ async function playVideo(video) {
         await downloadWatermarkedVideo(
           player,
           video.title,
-          video.is_admin_video ? "MABINA NATION · ADMIN VIDEO" : "MABINA NATION",
+          "https://mabina-nation-cmos.onrender.com/",
           button,
           message,
           quality
